@@ -1,0 +1,25 @@
+// Milestone 1 exit test: a drill making 10 ore per minute feeds two furnaces
+// that use 4 each, so the belt between them fills at 2 per minute. The test replaces
+// the recipe for that: those of the game are faster.
+[
+    (tick: 0, player: (0), seq: 0, cmd: PlaceBuilding(kind: MiningDrill)),     // 0
+    (tick: 0, player: (0), seq: 1, cmd: PlaceBuilding(kind: Splitter)),  // 1
+    (tick: 0, player: (0), seq: 2, cmd: PlaceBuilding(kind: Furnace)),   // 2
+    (tick: 0, player: (0), seq: 3, cmd: PlaceBuilding(kind: Furnace)),   // 3
+    (tick: 0, player: (0), seq: 4, cmd: PlaceBuilding(kind: Storage)),   // 4
+    (tick: 0, player: (0), seq: 5, cmd: PlaceBuilding(kind: Storage)),   // 5
+
+    // Recipes: 0 mines iron, 2 smelts it.
+    (tick: 0, player: (0), seq: 6, cmd: SetRecipe(machine: (0), recipe: (0))),
+    (tick: 0, player: (0), seq: 7, cmd: SetRecipe(machine: (2), recipe: (2))),
+    (tick: 0, player: (0), seq: 8, cmd: SetRecipe(machine: (3), recipe: (2))),
+
+    // Entity 6: a 10 m basic belt, which holds 21 items.
+    (tick: 0, player: (0), seq: 9, cmd: PlaceBelt(
+        from: (entity: (0), port: 0), to: (entity: (1), port: 0), tier: (0), length: 10000,
+    )),
+    (tick: 0, player: (0), seq: 10, cmd: Connect(from: (entity: (1), port: 0), to: (entity: (2), port: 0))),
+    (tick: 0, player: (0), seq: 11, cmd: Connect(from: (entity: (1), port: 1), to: (entity: (3), port: 0))),
+    (tick: 0, player: (0), seq: 12, cmd: Connect(from: (entity: (2), port: 0), to: (entity: (4), port: 0))),
+    (tick: 0, player: (0), seq: 13, cmd: Connect(from: (entity: (3), port: 0), to: (entity: (5), port: 0))),
+]

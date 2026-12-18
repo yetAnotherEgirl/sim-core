@@ -1,0 +1,9 @@
+(
+    id: 1,
+    radius_km: 640,
+    pull: SurfaceGravity(9810),
+    orbit: Some((around: "fornax", radius_km: 482000)),
+    day: Seconds(7200),
+    // Raised so that the SOI of pulvaris fits inside.
+    soi_km: Some(4000),
+)

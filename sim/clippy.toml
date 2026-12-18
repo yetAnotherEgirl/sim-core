@@ -1,0 +1,7 @@
+# Gameplay state is integer or fixed-point only, and iteration order must be stable.
+disallowed-types = [
+    { path = "f32", reason = "no floats in gameplay state" },
+    { path = "f64", reason = "no floats in gameplay state" },
+    { path = "std::collections::HashMap", reason = "iteration order is not deterministic; use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "iteration order is not deterministic; use BTreeSet" },
+]

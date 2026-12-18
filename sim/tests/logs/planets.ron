@@ -1,0 +1,20 @@
+// Every world in plans/planets and the map.md, to check those figures. The built-in
+// data only has the ones the prototype needs.
+(
+    items: [],
+    recipes: [],
+    belt_tiers: [],
+    belt_item_spacing_mm: 500,
+    storage_capacity: 1,
+    bodies: [
+        (name: "fornax", radius_km: 6960, pull: Mu(1330000000000000000)),
+        (name: "aestus", radius_km: 250, pull: SurfaceGravity(3924), orbit: Some((around: "fornax", radius_km: 188500)), day: Seconds(9360)),
+        (name: "bifron", radius_km: 560, pull: SurfaceGravity(7848), orbit: Some((around: "fornax", radius_km: 290000)), day: Locked),
+        (name: "solum", radius_km: 640, pull: SurfaceGravity(9810), orbit: Some((around: "fornax", radius_km: 482000)), day: Seconds(7200), soi_km: Some(4000)),
+        (name: "pulvaris", radius_km: 174, pull: SurfaceGravity(1962), orbit: Some((around: "solum", radius_km: 2560)), day: Locked),
+        (name: "ferrios", radius_km: 800, pull: SurfaceGravity(24525), orbit: Some((around: "fornax", radius_km: 733000)), day: Seconds(5400)),
+        (name: "indignor", radius_km: 3500, pull: SurfaceGravity(14715), orbit: Some((around: "fornax", radius_km: 2507000)), day: Seconds(9720)),
+        (name: "fax", radius_km: 180, pull: SurfaceGravity(1766), orbit: Some((around: "indignor", radius_km: 20700)), day: Locked),
+        (name: "gelum", radius_km: 160, pull: SurfaceGravity(1275), orbit: Some((around: "indignor", radius_km: 32900)), day: Locked),
+    ],
+)

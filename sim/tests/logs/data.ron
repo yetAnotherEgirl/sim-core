@@ -1,0 +1,24 @@
+// Game data for the generated layouts and logs/everything.ron. Unlike the
+// built-in data it has short recipes, stacks of more than one, machines that
+// only consume, and storage small enough to fill up.
+// Frozen: the hashes in replay.rs depend on it. Put new recipes in a new file.
+(
+    items: ["iron_ore", "copper_ore", "iron_plate", "copper_plate"],
+    recipes: [
+        (name: "mine_iron", made_in: MiningDrill, seconds: "0.5", inputs: [], outputs: [("iron_ore", 1)]),
+        (name: "mine_copper", made_in: MiningDrill, seconds: "0.75", inputs: [], outputs: [("copper_ore", 2)]),
+        (name: "smelt_iron", made_in: Furnace, seconds: "1.1", inputs: [("iron_ore", 2)], outputs: [("iron_plate", 1)]),
+        (name: "smelt_copper", made_in: Furnace, seconds: "0.35", inputs: [("copper_ore", 1)], outputs: [("copper_plate", 3)]),
+        (name: "use_iron_ore", made_in: Furnace, seconds: "0.4", inputs: [("iron_ore", 1)], outputs: []),
+        (name: "use_iron_plate", made_in: Furnace, seconds: "0.8", inputs: [("iron_plate", 1)], outputs: []),
+        (name: "use_copper_plate", made_in: Furnace, seconds: "0.2", inputs: [("copper_plate", 2)], outputs: []),
+    ],
+    belt_tiers: [
+        (name: "slow", items_per_minute: 60),
+        (name: "medium", items_per_minute: 240),
+        (name: "fast", items_per_minute: 1200),
+        (name: "fastest", items_per_minute: 3600),
+    ],
+    belt_item_spacing_mm: 500,
+    storage_capacity: 40,
+)

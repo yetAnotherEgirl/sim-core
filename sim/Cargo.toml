@@ -4,3 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+serde = { version = "1", features = ["derive", "rc"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+ron = "0.12"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints.clippy]
+float_arithmetic = "deny"
+disallowed_types = "deny"

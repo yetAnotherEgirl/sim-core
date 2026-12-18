@@ -1,0 +1,59 @@
+// Every command and entity type, two players, a loop and edits mid-run.
+// Runs with data.ron. Two drills share a merger; a filter splitter sorts the
+// ores into two furnaces; some copper plates go round again.
+[
+    (tick: 0, player: (0), seq: 0, cmd: PlaceBuilding(kind: MiningDrill)),          // 0
+    (tick: 0, player: (0), seq: 1, cmd: PlaceBuilding(kind: MiningDrill)),          // 1
+    (tick: 0, player: (0), seq: 2, cmd: PlaceBuilding(kind: Merger)),         // 2
+    (tick: 0, player: (0), seq: 3, cmd: PlaceBuilding(kind: FilterSplitter)), // 3
+    (tick: 0, player: (0), seq: 4, cmd: PlaceBuilding(kind: Furnace)),        // 4
+    (tick: 0, player: (0), seq: 5, cmd: PlaceBuilding(kind: Furnace)),        // 5
+    (tick: 0, player: (0), seq: 6, cmd: PlaceBuilding(kind: Storage)),        // 6
+    (tick: 0, player: (0), seq: 7, cmd: PlaceBuilding(kind: Splitter)),       // 7
+    (tick: 0, player: (0), seq: 8, cmd: PlaceBuilding(kind: Furnace)),        // 8
+    (tick: 0, player: (0), seq: 9, cmd: PlaceBuilding(kind: Storage)),        // 9
+    (tick: 0, player: (0), seq: 10, cmd: PlaceBuilding(kind: Storage)),       // 10
+
+    (tick: 0, player: (0), seq: 11, cmd: SetRecipe(machine: (0), recipe: (0))),
+    (tick: 0, player: (0), seq: 12, cmd: SetRecipe(machine: (1), recipe: (1))),
+    (tick: 0, player: (0), seq: 13, cmd: SetRecipe(machine: (4), recipe: (2))),
+    (tick: 0, player: (0), seq: 14, cmd: SetRecipe(machine: (5), recipe: (3))),
+    (tick: 0, player: (0), seq: 15, cmd: SetRecipe(machine: (8), recipe: (6))),
+    (tick: 0, player: (0), seq: 16, cmd: SetFilter(building: (3), port: 0, item: Some((0)))),
+    (tick: 0, player: (0), seq: 17, cmd: SetFilter(building: (3), port: 1, item: Some((1)))),
+
+    // Belts 11 to 14.
+    (tick: 0, player: (1), seq: 0, cmd: PlaceBelt(
+        from: (entity: (0), port: 0), to: (entity: (2), port: 0), tier: (1), length: 5000)),
+    (tick: 0, player: (1), seq: 1, cmd: PlaceBelt(
+        from: (entity: (1), port: 0), to: (entity: (2), port: 1), tier: (2), length: 7777)),
+    (tick: 0, player: (1), seq: 2, cmd: PlaceBelt(
+        from: (entity: (3), port: 1), to: (entity: (5), port: 0), tier: (3), length: 3000)),
+    (tick: 0, player: (1), seq: 3, cmd: PlaceBelt(
+        from: (entity: (4), port: 0), to: (entity: (6), port: 0), tier: (0), length: 2100)),
+    (tick: 0, player: (1), seq: 4, cmd: Connect(from: (entity: (2), port: 0), to: (entity: (3), port: 0))),
+    (tick: 0, player: (1), seq: 5, cmd: Connect(from: (entity: (3), port: 0), to: (entity: (4), port: 0))),
+    (tick: 0, player: (1), seq: 6, cmd: Connect(from: (entity: (3), port: 2), to: (entity: (9), port: 0))),
+    (tick: 0, player: (1), seq: 7, cmd: Connect(from: (entity: (5), port: 0), to: (entity: (7), port: 0))),
+    (tick: 0, player: (1), seq: 8, cmd: Connect(from: (entity: (7), port: 0), to: (entity: (8), port: 0))),
+    (tick: 0, player: (1), seq: 9, cmd: Connect(from: (entity: (7), port: 1), to: (entity: (10), port: 0))),
+    // The loop.
+    (tick: 0, player: (1), seq: 10, cmd: Connect(from: (entity: (7), port: 2), to: (entity: (2), port: 2))),
+
+    // Stop the loop, then let storage 9 empty into it instead.
+    (tick: 1000, player: (0), seq: 0, cmd: Disconnect(from: (entity: (7), port: 2))),
+    (tick: 1001, player: (1), seq: 0, cmd: Connect(from: (entity: (9), port: 0), to: (entity: (2), port: 2))),
+    // Rejected: the port is in use.
+    (tick: 1001, player: (1), seq: 1, cmd: Connect(from: (entity: (7), port: 2), to: (entity: (2), port: 2))),
+    // Replace belt 11, with items on it, by a faster one (15).
+    (tick: 1234, player: (0), seq: 0, cmd: RemoveBuilding(id: (11))),
+    (tick: 1234, player: (0), seq: 1, cmd: PlaceBelt(
+        from: (entity: (0), port: 0), to: (entity: (2), port: 0), tier: (3), length: 2500)),
+    // Change a recipe mid-craft, and clear a filter.
+    (tick: 1500, player: (0), seq: 0, cmd: SetRecipe(machine: (4), recipe: (4))),
+    (tick: 1500, player: (1), seq: 0, cmd: SetFilter(building: (3), port: 1, item: None)),
+    // Storage 9 now holds a mix: give out only one item for a while.
+    (tick: 1600, player: (0), seq: 0, cmd: SetFilter(building: (9), port: 0, item: Some((1)))),
+    (tick: 1700, player: (1), seq: 0, cmd: SetFilter(building: (3), port: 1, item: Some((1)))),
+    (tick: 1800, player: (0), seq: 0, cmd: SetFilter(building: (9), port: 0, item: None)),
+]

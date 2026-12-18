@@ -1,0 +1,6 @@
+(
+    id: 6,
+    seconds: "0.5",
+    inputs: [("copper_sheet", 1)],
+    outputs: [("copper_wire", 3)],
+)

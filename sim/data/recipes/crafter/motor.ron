@@ -1,0 +1,6 @@
+(
+    id: 4,
+    seconds: "2",
+    inputs: [("gear", 1), ("copper_wire", 3)],
+    outputs: [("motor", 1)],
+)

@@ -1,0 +1,48 @@
+// Game data for the layouts in common/islands.rs: storage large enough to be
+// cut, fast drills to fill it, and craft times with few common factors. Every
+// kind can be used up, and some recipes undo others so that lines can form
+// cycles. Some rates match exactly: a storage between them stays level.
+(
+    items: ["iron_ore", "copper_ore", "iron_plate", "copper_plate", "gear", "motor"],
+    recipes: [
+        (name: "mine_iron", made_in: MiningDrill, seconds: "0.55", inputs: [], outputs: [("iron_ore", 11)]),
+        (name: "mine_iron_slowly", made_in: MiningDrill, seconds: "0.95", inputs: [], outputs: [("iron_ore", 7)]),
+        (name: "mine_copper", made_in: MiningDrill, seconds: "0.65", inputs: [], outputs: [("copper_ore", 13)]),
+        (name: "mine_copper_fast", made_in: MiningDrill, seconds: "0.35", inputs: [], outputs: [("copper_ore", 10)]),
+
+        (name: "smelt_iron", made_in: Furnace, seconds: "0.45", inputs: [("iron_ore", 9)], outputs: [("iron_plate", 9)]),
+        (name: "smelt_copper", made_in: Furnace, seconds: "0.85", inputs: [("copper_ore", 16)], outputs: [("copper_plate", 17)]),
+        (name: "crush_iron", made_in: Furnace, seconds: "0.7", inputs: [("iron_plate", 7)], outputs: [("iron_ore", 14)]),
+        (name: "crush_copper", made_in: Furnace, seconds: "0.35", inputs: [("copper_plate", 6)], outputs: [("copper_ore", 5)]),
+        (name: "melt_gear", made_in: Furnace, seconds: "1.15", inputs: [("gear", 3)], outputs: [("iron_plate", 20)]),
+
+        (name: "use_iron_ore", made_in: Furnace, seconds: "0.15", inputs: [("iron_ore", 3)], outputs: []),
+        (name: "use_iron_ore_slowly", made_in: Furnace, seconds: "0.35", inputs: [("iron_ore", 2)], outputs: []),
+        (name: "use_copper_ore", made_in: Furnace, seconds: "0.65", inputs: [("copper_ore", 12)], outputs: []),
+        (name: "use_iron_plate", made_in: Furnace, seconds: "0.15", inputs: [("iron_plate", 3)], outputs: []),
+        (name: "use_iron_plate_slowly", made_in: Furnace, seconds: "1.1", inputs: [("iron_plate", 7)], outputs: []),
+        (name: "use_copper_plate", made_in: Furnace, seconds: "0.2", inputs: [("copper_plate", 3)], outputs: []),
+        (name: "use_gear", made_in: Furnace, seconds: "0.65", inputs: [("gear", 5)], outputs: []),
+        (name: "use_motor", made_in: Furnace, seconds: "0.3", inputs: [("motor", 3)], outputs: []),
+
+        (name: "gear", made_in: Crafter, seconds: "0.25", inputs: [("iron_plate", 2), ("iron_ore", 1)], outputs: [("gear", 1)]),
+        (name: "motor", made_in: Crafter, seconds: "0.3", inputs: [("iron_plate", 2), ("copper_plate", 4)], outputs: [("motor", 3)]),
+        (name: "alloy", made_in: Crafter, seconds: "0.55", inputs: [("iron_ore", 5), ("copper_ore", 6)], outputs: [("iron_plate", 11)]),
+
+        // One a tick, to give a storage something to start with.
+        (name: "stock_iron_ore", made_in: MiningDrill, seconds: "0.05", inputs: [], outputs: [("iron_ore", 3)]),
+        (name: "stock_copper_ore", made_in: MiningDrill, seconds: "0.05", inputs: [], outputs: [("copper_ore", 3)]),
+        (name: "stock_iron_plate", made_in: MiningDrill, seconds: "0.05", inputs: [], outputs: [("iron_plate", 3)]),
+        (name: "stock_copper_plate", made_in: MiningDrill, seconds: "0.05", inputs: [], outputs: [("copper_plate", 3)]),
+        (name: "stock_gear", made_in: MiningDrill, seconds: "0.05", inputs: [], outputs: [("gear", 3)]),
+        (name: "stock_motor", made_in: MiningDrill, seconds: "0.05", inputs: [], outputs: [("motor", 3)]),
+    ],
+    belt_tiers: [
+        (name: "240", items_per_minute: 240),
+        (name: "720", items_per_minute: 720),
+        (name: "1200", items_per_minute: 1200),
+        (name: "3600", items_per_minute: 3600),
+    ],
+    belt_item_spacing_mm: 500,
+    storage_capacity: 1000,
+)

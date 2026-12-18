@@ -1,0 +1,8 @@
+// Multiplies the figures in `bodies/`, in percent, to tune the scale in playtests.
+// They already are at game scale. A planet keeps its surface gravity when its size
+// changes, so its pull changes too.
+(
+    interplanetary_distances: 100,
+    moon_orbits: 100,
+    planet_sizes: 100,
+)

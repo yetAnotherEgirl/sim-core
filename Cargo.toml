@@ -1,3 +1,7 @@
 [workspace]
 members = ["sim", "headless"]
 resolver = "2"
+
+# Overflow must behave the same in debug and release builds.
+[profile.release]
+overflow-checks = true

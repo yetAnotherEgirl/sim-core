@@ -1,0 +1,6 @@
+(
+    id: 5,
+    seconds: "1",
+    inputs: [("iron_plate", 2)],
+    outputs: [("gear", 1)],
+)

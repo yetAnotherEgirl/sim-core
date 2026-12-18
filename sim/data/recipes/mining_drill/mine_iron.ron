@@ -1,0 +1,6 @@
+(
+    id: 0,
+    seconds: "6",
+    inputs: [],
+    outputs: [("iron_ore", 1)],
+)

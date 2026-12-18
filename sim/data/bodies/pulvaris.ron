@@ -1,0 +1,7 @@
+(
+    id: 2,
+    radius_km: 174,
+    pull: SurfaceGravity(1962),
+    orbit: Some((around: "solum", radius_km: 2560)),
+    day: Locked,
+)

@@ -1,0 +1,10 @@
+(
+    // Saves and command logs refer to a tier by its position: only append.
+    // `items_per_minute` must divide 3600, so items are whole ticks apart.
+    belt_tiers: [
+        (name: "basic", items_per_minute: 60),
+        (name: "fast", items_per_minute: 240),
+    ],
+    belt_item_spacing_mm: 500,
+    storage_capacity: 1000,
+)

@@ -1,0 +1,33 @@
+// Two grids on the curved ground of solum, 60 m apart and turned differently. A drill on
+// the ground next to the first and a furnace on it send plates along a belt to a storage on the second.
+[
+    (tick: 0, player: (0), seq: 0, cmd: PlaceFoundations(
+        body: (1), at: (x: 640000000, y: 0, z: 0), heading: 0, width: 16, depth: 12,
+    )),
+    (tick: 0, player: (0), seq: 1, cmd: PlaceFoundations(
+        // An eighth of a turn.
+        body: (1), at: (x: 640000000, y: 20000, z: -60000), heading: 2305843009213693952, width: 12, depth: 12,
+    )),
+    (tick: 1, player: (0), seq: 0, cmd: BuildOnGround(
+        kind: MiningDrill, body: (1), at: (x: 640000000, y: 0, z: 12000), heading: 0,
+    )),  // 0
+    (tick: 1, player: (0), seq: 1, cmd: Build((kind: Furnace, grid: (0), cell: (x: 10, y: 1, z: 5), rotation: 0))),     // 1
+    (tick: 1, player: (0), seq: 2, cmd: Build((kind: Storage, grid: (1), cell: (x: 5, y: 1, z: 5), rotation: 0))),      // 2
+    (tick: 1, player: (0), seq: 3, cmd: SetRecipe(machine: (0), recipe: (0))),
+    (tick: 1, player: (0), seq: 4, cmd: SetRecipe(machine: (1), recipe: (2))),
+    (tick: 2, player: (0), seq: 0, cmd: LayBelt(from: (entity: (0), port: 0), to: (entity: (1), port: 0), tier: (0))),  // 3
+    (tick: 2, player: (0), seq: 1, cmd: LayBelt(from: (entity: (1), port: 0), to: (entity: (2), port: 0), tier: (1))),  // 4
+    // Tell when the moon rises and sets, and when it is time to leave for it.
+    (tick: 3, player: (0), seq: 0, cmd: Watch(InSight(
+        from: (body: (1), at: (x: 640000000, y: 0, z: 0)), to: (body: (2), at: (x: 0, y: 0, z: 0)),
+    ))),
+    (tick: 3, player: (0), seq: 1, cmd: Watch(LaunchWindow(from: (1), to: (2)))),
+    // Later, a second drill, turned a little, with a belt to another furnace.
+    (tick: 50000, player: (0), seq: 0, cmd: BuildOnGround(
+        kind: MiningDrill, body: (1), at: (x: 640000000, y: -8000, z: 13000), heading: 768614336404564650,
+    )),  // 5
+    (tick: 50000, player: (0), seq: 1, cmd: Build((kind: Furnace, grid: (0), cell: (x: 4, y: 1, z: 9), rotation: 0))),      // 6
+    (tick: 50000, player: (0), seq: 2, cmd: SetRecipe(machine: (5), recipe: (0))),
+    (tick: 50000, player: (0), seq: 3, cmd: SetRecipe(machine: (6), recipe: (2))),
+    (tick: 50001, player: (0), seq: 0, cmd: LayBelt(from: (entity: (5), port: 0), to: (entity: (6), port: 0), tier: (0))),
+]

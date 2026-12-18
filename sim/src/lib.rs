@@ -1,34 +1,50 @@
-pub const TICKS_PER_SECOND: u64 = 60;
+//! Deterministic, engine-independent simulation core.
+//!
+//! One [`World::step`] has three stages, all seeing the same `now`:
+//!
+//! 1. **Commands** stamped for this tick are applied in `(player, seq)` order.
+//! 2. **Update**: every entity advances using only its own state.
+//! 3. **Transfer**: every link moves at most one item. All links are decided
+//!    from the same state before any of them is applied.
+//!
+//! So nothing depends on the order entities are visited in, and no effect
+//! crosses an entity boundary in less than one tick. Splitting the world into
+//! independently advanced islands relies on both properties.
+//!
+//! State holds absolute ticks ("finishes at"), never countdowns: an entity
+//! that is merely waiting does not change.
+//!
+//! # Where things live
+//!
+//! - [`objects`]: everything that can be placed, one file each, and [`Entity`],
+//!   which holds any of them. `production` has the buildings that run recipes,
+//!   `logistics` belts, splitters, mergers and storage.
+//! - [`world`]: the state, the per-tick rules, and what goes in and out. `command` is
+//!   what players can do and `notice` what they have to be told. `entities` and
+//!   `links` are its tables, `layout` is where things stand, `hash` sums it all up.
+//! - `jump`: the shortcut behind [`World::pass_to`] and [`World::jump_to`], split into
+//!   `schedule` (cutting the world into islands), `island` (running one) and `cycle`
+//!   (loops and flows).
+//! - [`orbits`]: planets and moons in `bodies`, and how anything moves in space in
+//!   `orbit`. `watch` and `solve` tell in advance when something about that changes.
+//! - [`maths_types`]: exact numbers, vectors and ticks.
+//! - [`data`]: items, recipes, belt tiers and bodies, read from files.
 
-#[derive(Default)]
-pub struct World {
-    tick: u64,
-}
+pub mod data;
+mod jump;
+pub mod maths_types;
+pub mod objects;
+pub mod orbits;
+pub mod world;
 
-impl World {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn step(&mut self) {
-        self.tick += 1;
-    }
-
-    pub fn tick(&self) -> u64 {
-        self.tick
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sixty_steps_is_one_second() {
-        let mut w = World::new();
-        for _ in 0..TICKS_PER_SECOND {
-            w.step();
-        }
-        assert_eq!(w.tick(), 60);
-    }
-}
+pub use data::{BeltTierId, GameData, ItemId, RecipeId};
+pub use maths_types::fx::{Fx, Mm};
+pub use maths_types::real::{Angle, Pos, Real, Vec3};
+pub use maths_types::time::{TICKS_PER_SECOND, Tick};
+pub use objects::{BuildingKind, Entity, EntityId, InPort, OutPort};
+pub use orbits::bodies::{BodyId, Place};
+pub use orbits::watch::{Watch, WatchId};
+pub use world::command::{Command, Outcome, PlayerId, Rejection, Stamped};
+pub use world::layout::{Cell, GridId, Placement, Rotation};
+pub use world::notice::{About, Notice};
+pub use world::{IslandInfo, Tier, World, WorldState};
