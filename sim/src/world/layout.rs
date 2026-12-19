@@ -12,7 +12,7 @@ use crate::data::{BuildingKind, GameData};
 use crate::maths_types::fx::Mm;
 use crate::maths_types::real::{Angle, Pos, Real, Vec3};
 use crate::objects::{EntityId, InPort, OutPort};
-use crate::orbits::bodies::{Body, BodyId};
+use crate::orbits::bodies::{Body, BodyId, Place};
 use crate::world::command::Rejection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,6 +163,13 @@ pub struct Grid {
     pub foundations: BTreeSet<Cell>,
 }
 
+/// Where a ship stands on a docking pad, and which way is up there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pad {
+    pub place: Place,
+    pub up: Vec3,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placement {
     pub kind: BuildingKind,
@@ -185,7 +192,7 @@ impl Placement {
     }
 
     /// Its lowest and highest corner, in its grid.
-    fn corners(&self) -> [Pos; 2] {
+    pub(crate) fn corners(&self) -> [Pos; 2] {
         let (w, h, d) = self.size();
         let Cell { x, y, z } = self.cell;
         [(x, y, z), (x + w, y + h, z + d)].map(|(x, y, z)| corner_of(Cell { x, y, z }))
@@ -340,6 +347,25 @@ impl Layout {
 
     pub fn building(&self, id: EntityId) -> Option<&Placement> {
         self.buildings.get(&id)
+    }
+
+    /// Where ships stand on a docking pad: the middle of its top.
+    pub fn pad(&self, id: EntityId) -> Option<Pad> {
+        let placement = self.buildings.get(&id)?;
+        if placement.kind != BuildingKind::DockingPad {
+            return None;
+        }
+        let grid = self.grids.get(&placement.grid)?;
+        let [lo, hi] = placement.corners();
+        let middle = |lo: Mm, hi: Mm| (lo.0 + hi.0) / 2;
+        let top = Pos::new(middle(lo.x, hi.x), hi.y.0, middle(lo.z, hi.z));
+        Some(Pad {
+            place: Place {
+                body: grid.body,
+                at: grid.frame.place(top),
+            },
+            up: grid.frame.y,
+        })
     }
 
     pub fn belts(&self) -> impl Iterator<Item = (EntityId, &Curve)> {

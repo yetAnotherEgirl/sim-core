@@ -3,6 +3,7 @@
 use crate::maths_types::time::Tick;
 use crate::objects::EntityId;
 use crate::orbits::watch::WatchId;
+use crate::ships::ShipId;
 use serde::{Deserialize, Serialize};
 
 /// Ordered by tick, then by what it is about.
@@ -19,4 +20,10 @@ pub enum About {
     StorageFull(EntityId),
     /// What a watch is about has begun, or ended.
     Watch { id: WatchId, begins: bool },
+    /// A ship on a route has docked.
+    ShipDocked(ShipId),
+    /// A ship on a route wasn't close enough to its pad when its flight ended, or the pad
+    /// is gone. It has left its route.
+    ShipMissed(ShipId),
+    // Only append: saves store the position.
 }

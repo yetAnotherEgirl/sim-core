@@ -335,6 +335,17 @@ fn targets(cmd: &Command) -> Vec<EntityId> {
         Command::RemoveBuilding { id } => vec![id],
         Command::SetRecipe { machine, .. } => vec![machine],
         Command::SetFilter { building, .. } | Command::Rotate { building, .. } => vec![building],
+        Command::BuildShip { pad, .. } => vec![pad],
+        Command::SetRoute { ref stops, .. } => stops.iter().map(|stop| stop.pad).collect(),
+        Command::RemoveShip { .. }
+        | Command::SetDriveMode { .. }
+        | Command::TakeControl { .. }
+        | Command::ReleaseControl { .. }
+        | Command::Steer { .. }
+        | Command::SetSpin { .. }
+        | Command::Drop { .. }
+        | Command::Walk { .. }
+        | Command::RemoveThing { .. } => vec![],
     }
 }
 

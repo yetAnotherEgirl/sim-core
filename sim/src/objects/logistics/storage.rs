@@ -28,6 +28,16 @@ pub(crate) const SHAPE: Shape = Shape {
     outputs: &[(1, 0, Dir::RIGHT)],
 };
 
+/// A docking pad is a storage that ships land on, in the middle of its top. A docked
+/// ship's hold is linked to its output to be loaded, or to its input to be unloaded.
+pub(crate) const PAD_SHAPE: Shape = Shape {
+    width: 6,
+    depth: 6,
+    height: 1,
+    inputs: &[(0, 2, Dir::LEFT)],
+    outputs: &[(5, 2, Dir::RIGHT)],
+};
+
 /// A buffer for any mix of items. It gives out the kinds it holds in turn, or
 /// only one kind if filtered. An item spends at least one tick in `items`, so
 /// its input and output sides never affect each other within a tick.

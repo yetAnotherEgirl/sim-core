@@ -57,6 +57,25 @@ fn two_grids() {
     );
 }
 
+/// A hauler between Solum and Pulvaris, docking through the physics bubble, and a robot
+/// and a crate on the ground: rapier must step the same everywhere. Only in release, as
+/// flights take long in debug; that is how `test.sh` runs it on Windows too.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn docking() {
+    let log = parse_log(include_str!("../../logs/docking.ron"));
+    let world = world_with(Arc::new(GameData::built_in()), &log);
+    check(
+        world,
+        &[
+            (1_000, 0x17c4_e8f8_a658_312d),
+            (20_000, 0xca47_d9f2_80e9_f8ee),
+            // Just after the first docking.
+            (210_000, 0x5cde_ed45_59c2_01ab),
+        ],
+    );
+}
+
 /// Before the edits, after them, and long after everything has settled.
 #[test]
 fn everything() {

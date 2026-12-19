@@ -7,6 +7,9 @@ use crate::maths_types::time::Tick;
 use crate::objects::{EntityId, InPort, OutPort};
 use crate::orbits::bodies::BodyId;
 use crate::orbits::watch::{Watch, WatchId};
+use crate::physics::{Bubble, Kind, ThingId};
+use crate::ships::design::{Design, DriveMode};
+use crate::ships::{ShipId, Stop};
 use crate::world::layout::{Cell, GridId, Placement, Rotation};
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +93,79 @@ pub enum Command {
         at: Pos,
         heading: Angle,
     },
+    /// Builds a ship standing on a docking pad, with full tanks. Gives its hold, the
+    /// entity that its cargo is in. Ships get IDs in the order they are built.
+    BuildShip {
+        pad: EntityId,
+        design: Design,
+    },
+    /// Removes a ship, and its hold with everything in it.
+    RemoveShip {
+        ship: ShipId,
+    },
+    /// Visits the stops in turn, for ever, loading or unloading at each. Flights are
+    /// planned for at most `cruise` mm/s² besides holding up against gravity.
+    SetRoute {
+        ship: ShipId,
+        stops: Vec<Stop>,
+        cruise: u32,
+    },
+    SetDriveMode {
+        ship: ShipId,
+        mode: DriveMode,
+    },
+    /// Lets a player fly a ship by hand. It leaves its pad, and its route waits.
+    TakeControl {
+        ship: ShipId,
+    },
+    /// Back to its route, from wherever it is.
+    ReleaseControl {
+        ship: ShipId,
+    },
+    /// For a ship flown by hand: the throttle in thousandths, and how fast to turn
+    /// around its own x, y and z axes, in thousandths of the fastest it can.
+    Steer {
+        ship: ShipId,
+        throttle: u16,
+        turn: [i16; 3],
+    },
+    /// Turns a ring of a ship towards this rate, in rpm, as fast as its motors can.
+    SetSpin {
+        ship: ShipId,
+        ring: u8,
+        rpm: i16,
+    },
+    /// Puts a crate or a robot somewhere in a bubble, at rest in it. `at` is in µm.
+    Drop {
+        bubble: Bubble,
+        at: [i64; 3],
+        kind: Kind,
+    },
+    /// What a robot is to do until told otherwise: see [`Walk`](crate::physics::Walk).
+    Walk {
+        thing: ThingId,
+        dir: [i16; 3],
+        jump: bool,
+    },
+    RemoveThing {
+        thing: ThingId,
+    },
+}
+
+impl Command {
+    /// The ship it is about, if it is about an existing one.
+    pub fn ship(&self) -> Option<ShipId> {
+        match *self {
+            Self::RemoveShip { ship }
+            | Self::SetRoute { ship, .. }
+            | Self::SetDriveMode { ship, .. }
+            | Self::TakeControl { ship }
+            | Self::ReleaseControl { ship }
+            | Self::Steer { ship, .. }
+            | Self::SetSpin { ship, .. } => Some(ship),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +210,22 @@ pub enum Rejection {
     NoSuchWatch,
     /// It can't stand on foundations.
     NeedsGround,
+    NoSuchShip,
+    /// The game data has no ship parts.
+    NoShipParts,
+    BadDesign,
+    NotAPad,
+    /// Another ship stands there.
+    PadTaken,
+    /// No stops, too many, a stop that isn't a pad, or a cruise out of range.
+    BadRoute,
+    /// It isn't being flown by hand.
+    NotSteered,
+    NoSuchThing,
+    /// The bubble isn't there: no such body, ship or ring.
+    BadPlace,
+    NoRing,
+    NotARobot,
 }
 
 /// What happened to a command when its tick came.

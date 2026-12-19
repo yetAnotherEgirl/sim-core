@@ -46,6 +46,8 @@ pub enum BuildingKind {
     Merger,
     // Only append: saves and logs store the position.
     Crafter,
+    /// A storage that ships land on, and link to while docked.
+    DockingPad,
 }
 
 impl BuildingKind {
@@ -55,7 +57,7 @@ impl BuildingKind {
             Self::MiningDrill => mining_drill::PORTS,
             Self::Furnace => furnace::PORTS,
             Self::Crafter => crafter::PORTS,
-            Self::Storage => storage::PORTS,
+            Self::Storage | Self::DockingPad => storage::PORTS,
             Self::Splitter | Self::FilterSplitter => splitter::PORTS,
             Self::Merger => merger::PORTS,
         }
@@ -68,6 +70,7 @@ impl BuildingKind {
             Self::Furnace => furnace::SHAPE,
             Self::Crafter => crafter::SHAPE,
             Self::Storage => storage::SHAPE,
+            Self::DockingPad => storage::PAD_SHAPE,
             Self::Splitter | Self::FilterSplitter => splitter::SHAPE,
             Self::Merger => merger::SHAPE,
         }
@@ -294,7 +297,7 @@ impl Entity {
             BuildingKind::MiningDrill | BuildingKind::Furnace | BuildingKind::Crafter => {
                 Self::Machine(Machine::new(kind))
             }
-            BuildingKind::Storage => Self::Storage(Storage::default()),
+            BuildingKind::Storage | BuildingKind::DockingPad => Self::Storage(Storage::default()),
             BuildingKind::Splitter => Self::Splitter(Splitter::default()),
             BuildingKind::FilterSplitter => Self::Splitter(Splitter::filtering()),
             BuildingKind::Merger => Self::Merger(Merger::default()),

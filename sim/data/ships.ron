@@ -1,0 +1,28 @@
+// The parts ships are built from. Starting points to tune in playtests: see
+// plans/engines and space travel.md. Masses are in kg.
+(
+    // Blocks are cubes this wide.
+    block_mm: 2000,
+    // What one item of cargo adds to the mass of a ship.
+    cargo_item_kg: 10,
+    // The fastest a ship turns, in thousandths of a radian per second.
+    max_turn_millirad_per_s: 100,
+    hull: (mass_kg: 800),
+    tank: (mass_kg: 300, holds_kg: 6000),
+    // Jet power: what leaves as exhaust. The waste heat is a part of it, in thousandths,
+    // and radiators have to shed it. The afterburner adds propellant to the exhaust,
+    // down to the lowest exhaust speed, for more thrust from the same power.
+    fusion_torch: (
+        mass_kg: 8000,
+        jet_power_mw: 20000,
+        waste_permille: 50,
+        pure_exhaust_kms: 1000,
+        least_exhaust_kms: 30,
+    ),
+    radiator: (mass_kg: 400, sheds_mw: 300),
+    cargo_hold: (mass_kg: 1500),
+    docking_port: (mass_kg: 300),
+    gyroscope: (mass_kg: 200, torque_knm: 100),
+    // Rings turn on bearings, for gravity from spin. Their mass is per square metre of floor.
+    ring: Some((kg_per_square_metre: 40, max_rpm: 12, spin_up_rpm_per_minute: 3)),
+)

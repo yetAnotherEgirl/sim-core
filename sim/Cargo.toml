@@ -7,6 +7,7 @@ edition = "2024"
 serde = { version = "1", features = ["derive", "rc"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 ron = "0.12"
+rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
 
 [dev-dependencies]
 proptest = "1"

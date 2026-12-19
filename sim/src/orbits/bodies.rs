@@ -109,6 +109,35 @@ impl Bodies {
         }
     }
 
+    /// How fast a body turns, in radians per tick, anticlockwise seen from the north.
+    pub fn spin_rate(&self, id: BodyId) -> Real {
+        let body = &self.0[id.index()];
+        match (body.spin, &body.orbit) {
+            (Spin::Period(period), _) => Real::TAU / Real::from_int(period as i64),
+            (Spin::Locked, Some((_, orbit))) => orbit.angular_rate(),
+            _ => Real::ZERO,
+        }
+    }
+
+    /// The bodies that go around one.
+    pub fn moons_of(&self, id: BodyId) -> impl Iterator<Item = (BodyId, &Body)> {
+        self.iter()
+            .filter(move |(_, body)| body.orbit.is_some_and(|(around, _)| around == id))
+    }
+
+    /// Position and speed of a place relative to the centre of a body, along the axes
+    /// of the still frame. The place turns with its own body.
+    pub fn place_state(&self, place: Place, tick: Tick, frame: BodyId) -> State {
+        let offset = Vec3::from(place.at).turned(self.facing(place.body, tick));
+        let rate = self.spin_rate(place.body);
+        let turning = Vec3::new(offset.z * rate, Real::ZERO, -offset.x * rate);
+        let [own, other] = [place.body, frame].map(|id| self.state(id, tick));
+        State {
+            pos: own.pos - other.pos + offset,
+            vel: own.vel - other.vel + turning,
+        }
+    }
+
     /// Where a place is in the still frame.
     pub fn locate(&self, place: Place, tick: Tick) -> Vec3 {
         let offset = Vec3::from(place.at).turned(self.facing(place.body, tick));

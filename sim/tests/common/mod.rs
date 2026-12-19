@@ -560,7 +560,22 @@ fn rename_entities(cmd: &mut Command, rename: impl Fn(EntityId) -> EntityId) {
         Command::RemoveBuilding { id }
         | Command::SetRecipe { machine: id, .. }
         | Command::SetFilter { building: id, .. }
-        | Command::Rotate { building: id, .. } => *id = rename(*id),
+        | Command::Rotate { building: id, .. }
+        | Command::BuildShip { pad: id, .. } => *id = rename(*id),
+        Command::SetRoute { stops, .. } => {
+            for stop in stops {
+                stop.pad = rename(stop.pad);
+            }
+        }
+        Command::RemoveShip { .. }
+        | Command::SetDriveMode { .. }
+        | Command::TakeControl { .. }
+        | Command::ReleaseControl { .. }
+        | Command::Steer { .. }
+        | Command::SetSpin { .. }
+        | Command::Drop { .. }
+        | Command::Walk { .. }
+        | Command::RemoveThing { .. } => {}
     }
 }
 

@@ -10,6 +10,7 @@
 //!   takes the Nth input; output port N gives the Nth output.
 //! - `bodies/<body>.ron` is the star, a planet or a moon. The star has id 0, and a body
 //!   has a higher id than what it goes around. `scale.ron` multiplies their figures.
+//! - `ships.ron` has the figures of the parts that ships are built from.
 //! - `logistics.ron` has everything else.
 //!
 //! Files are named after what they define, in snake_case. Command logs and saves refer
@@ -20,6 +21,7 @@
 use crate::maths_types::time::{TICKS_PER_SECOND, Tick, seconds_to_ticks};
 pub use crate::objects::BuildingKind;
 use crate::orbits::bodies::{self, Bodies, RawBody, RawScale};
+use crate::ships::design::ShipData;
 use serde::de::{DeserializeOwned, IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +74,8 @@ pub struct GameData {
     belt_item_spacing_mm: i64,
     storage_capacity: u64,
     bodies: Bodies,
+    /// Without it, no ships can be built.
+    ships: Option<ShipData>,
 }
 
 impl GameData {
@@ -90,6 +94,7 @@ impl GameData {
         let mut bodies = Vec::new();
         let mut logistics = None;
         let mut scale = None;
+        let mut ships = None;
         for (path, text) in files {
             match read_file(path, text).map_err(|e| format!("{path}: {e}"))? {
                 DataFile::Item(id, item) => items.push((id, path, item)),
@@ -102,6 +107,11 @@ impl GameData {
                 }
                 DataFile::Scale(file) => {
                     if scale.replace(file).is_some() {
+                        return Err(format!("{path}: given twice"));
+                    }
+                }
+                DataFile::Ships(file) => {
+                    if ships.replace(file).is_some() {
                         return Err(format!("{path}: given twice"));
                     }
                 }
@@ -120,6 +130,7 @@ impl GameData {
             storage_capacity: logistics.storage_capacity,
             bodies,
             scale: scale.ok_or(format!("{SCALE}: missing"))?,
+            ships,
         };
         raw.validate().map_err(|(part, e)| {
             let path = match part {
@@ -128,6 +139,7 @@ impl GameData {
                 Part::Body(id) => body_paths[id],
                 Part::Logistics => LOGISTICS,
                 Part::Scale => SCALE,
+                Part::Ships => SHIPS,
             };
             format!("{path}: {e}")
         })
@@ -175,6 +187,10 @@ impl GameData {
     pub fn bodies(&self) -> &Bodies {
         &self.bodies
     }
+
+    pub fn ships(&self) -> Option<&ShipData> {
+        self.ships.as_ref()
+    }
 }
 
 fn index_of<'a>(mut names: impl Iterator<Item = &'a String>, name: &str) -> Option<u16> {
@@ -185,6 +201,7 @@ fn index_of<'a>(mut names: impl Iterator<Item = &'a String>, name: &str) -> Opti
 
 const LOGISTICS: &str = "logistics.ron";
 const SCALE: &str = "scale.ron";
+const SHIPS: &str = "ships.ron";
 
 enum DataFile {
     Item(u16, String),
@@ -192,6 +209,7 @@ enum DataFile {
     Body(RawBody),
     Logistics(LogisticsFile),
     Scale(RawScale),
+    Ships(ShipData),
 }
 
 #[derive(Deserialize)]
@@ -229,6 +247,9 @@ fn read_file(path: &str, text: &str) -> Result<DataFile, String> {
     if path == SCALE {
         return parse(text).map(DataFile::Scale);
     }
+    if path == SHIPS {
+        return parse(text).map(DataFile::Ships);
+    }
     let parts: Vec<_> = path
         .strip_suffix(".ron")
         .map_or(vec![], |path| path.split('/').collect());
@@ -259,7 +280,7 @@ fn read_file(path: &str, text: &str) -> Result<DataFile, String> {
         }
         _ => Err(format!(
             "not items/<category>/<item>.ron, recipes/<building>/<recipe>.ron, \
-             bodies/<body>.ron, {LOGISTICS} or {SCALE}"
+             bodies/<body>.ron, {LOGISTICS}, {SCALE} or {SHIPS}"
         )),
     }
 }
@@ -317,6 +338,8 @@ struct RawData {
     bodies: Vec<RawBody>,
     #[serde(default)]
     scale: RawScale,
+    #[serde(default)]
+    ships: Option<ShipData>,
 }
 
 #[derive(Deserialize)]
@@ -343,6 +366,7 @@ enum Part {
     Body(usize),
     Logistics,
     Scale,
+    Ships,
 }
 
 impl RawData {
@@ -367,6 +391,10 @@ impl RawData {
         self.scale.check().map_err(|e| (Part::Scale, e))?;
         let bodies =
             bodies::resolve(self.bodies, &self.scale).map_err(|(i, e)| (Part::Body(i), e))?;
+
+        if let Some(ships) = &self.ships {
+            ships.check().map_err(|e| (Part::Ships, e))?;
+        }
 
         let items = self.items;
         let recipes = self
@@ -403,6 +431,7 @@ impl RawData {
             belt_item_spacing_mm: self.belt_item_spacing_mm,
             storage_capacity: self.storage_capacity,
             bodies,
+            ships: self.ships,
         })
     }
 }
@@ -571,8 +600,8 @@ mod tests {
     fn all_kinds_are_listed() {
         let kinds: Vec<_> = all_kinds().collect();
         assert_eq!(kinds.first(), Some(&BuildingKind::MiningDrill));
-        assert_eq!(kinds.last(), Some(&BuildingKind::Crafter));
-        assert_eq!(kinds.len(), 7);
+        assert_eq!(kinds.last(), Some(&BuildingKind::DockingPad));
+        assert_eq!(kinds.len(), 8);
     }
 
     #[track_caller]
@@ -600,6 +629,9 @@ mod tests {
             (LOGISTICS, "1000", "0"),
             (SCALE, "planet_sizes: 100", "planet_sizes: 0"),
             (MOON, "\"solum\"", "\"pulvaris\""), // around itself
+            (SHIPS, "waste_permille: 50", "waste_permille: 1000"),
+            (SHIPS, "block_mm: 2000", "block_mm: 0"),
+            (SHIPS, "least_exhaust_kms: 30", "least_exhaust_kms: 3000"),
         ] {
             let edited = BUILT_IN_FILES.iter().find(|file| file.0 == path).unwrap();
             assert!(edited.1.contains(from), "{path}: no {from}");

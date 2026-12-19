@@ -14,14 +14,13 @@ pub fn mu_per_tick(mu: i64) -> Real {
     Real::from_int(mu) * Real::from_ratio(1_000_000_000, ticks * ticks)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     pub pos: Vec3,
     pub vel: Vec3,
 }
 
-/// A closed orbit: a circle or an ellipse. One that escapes has no period and is not
-/// covered.
+/// A closed orbit: a circle or an ellipse. One that escapes is a [`Hyperbola`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Orbit {
     mu: Real,
@@ -112,6 +111,11 @@ impl Orbit {
         self.mu
     }
 
+    /// Radians of the mean anomaly per tick: for a circle, how fast it goes round.
+    pub fn angular_rate(&self) -> Real {
+        self.motion * Real::TAU
+    }
+
     /// In ticks, rounded.
     pub fn period(&self) -> Tick {
         (Real::ONE / self.motion).to_int().unsigned_abs()
@@ -167,6 +171,111 @@ impl Orbit {
             }
         }
         Angle::from_radians(x)
+    }
+}
+
+/// An open orbit, of something that escapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hyperbola {
+    mu: Real,
+    /// Half the distance between the two branches at their closest: from the lowest
+    /// point to where the asymptotes cross.
+    radius: Real,
+    eccentricity: Real,
+    lowest: Vec3,
+    ahead: Vec3,
+    /// Radians of the mean anomaly per tick.
+    motion: Real,
+    /// The mean anomaly at `epoch`, in radians. Negative before the lowest point.
+    anomaly: Real,
+    epoch: Tick,
+}
+
+impl Hyperbola {
+    /// `None` unless it escapes, or if it falls straight down.
+    pub fn from_state(mu: Real, state: State, tick: Tick) -> Option<Self> {
+        let State { pos, vel } = state;
+        let distance = pos.length();
+        let momentum = pos.cross(vel);
+        if distance.is_zero() || momentum.length().is_zero() {
+            return None;
+        }
+        let inverse = Real::TWO / distance - vel.dot(vel) / mu;
+        if inverse >= Real::ZERO {
+            return None;
+        }
+        let radius = -Real::ONE / inverse;
+        let towards_lowest = vel.cross(momentum) * (Real::ONE / mu) - pos.unit();
+        let eccentricity = towards_lowest.length();
+        if eccentricity <= Real::ONE {
+            return None; // by rounding only
+        }
+        let lowest = towards_lowest.unit();
+        let ahead = momentum.unit().cross(lowest);
+        let sinh = pos.dot(vel) / (eccentricity * (mu * radius).sqrt());
+        let eccentric = sinh.asinh();
+        Some(Self {
+            mu,
+            radius,
+            eccentricity,
+            lowest,
+            ahead,
+            motion: (mu / radius).sqrt() / radius,
+            anomaly: eccentricity * sinh - eccentric,
+            epoch: tick,
+        })
+    }
+
+    pub fn eccentricity(&self) -> Real {
+        self.eccentricity
+    }
+
+    pub fn at(&self, tick: Tick) -> State {
+        let e = self.eccentricity;
+        let since = i128::from(tick) - i128::from(self.epoch);
+        let mean = self.anomaly + self.motion * Real::scaled(since, 0);
+        // Solves e sinh H - H = M with Newton's method, from a guess that is close for
+        // large M as well as small.
+        let guess = (Real::TWO * mean.abs() / e + Real::from_ratio(18, 10)).ln();
+        let mut h = if mean.is_negative() { -guess } else { guess };
+        for _ in 0..100 {
+            let (sinh, cosh) = (h.sinh(), h.cosh());
+            let step = (e * sinh - h - mean) / (e * cosh - Real::ONE);
+            h = h - step;
+            if step.abs() < Real::scaled(1, -56) * (Real::ONE + h.abs()) {
+                break;
+            }
+        }
+        let (sinh, cosh) = (h.sinh(), h.cosh());
+        let across = self.radius * (e.squared() - Real::ONE).sqrt();
+        let pos = self.lowest * (self.radius * (e - cosh)) + self.ahead * (across * sinh);
+        let rate = self.motion / (e * cosh - Real::ONE);
+        let vel = (self.ahead * (across * cosh) - self.lowest * (self.radius * sinh)) * rate;
+        State { pos, vel }
+    }
+}
+
+/// Any orbit that doesn't fall straight down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Conic {
+    Closed(Orbit),
+    Open(Hyperbola),
+}
+
+impl Conic {
+    /// `None` if it falls straight down, or escapes exactly.
+    pub fn from_state(mu: Real, state: State, tick: Tick) -> Option<Self> {
+        match Orbit::from_state(mu, state, tick) {
+            Some(orbit) => Some(Self::Closed(orbit)),
+            None => Hyperbola::from_state(mu, state, tick).map(Self::Open),
+        }
+    }
+
+    pub fn at(&self, tick: Tick) -> State {
+        match self {
+            Self::Closed(orbit) => orbit.at(tick),
+            Self::Open(hyperbola) => hyperbola.at(tick),
+        }
     }
 }
 
@@ -231,6 +340,23 @@ impl FreeBody {
             for (vel, gain) in self.vel.iter_mut().zip(gain) {
                 *vel += gain;
             }
+        }
+    }
+
+    /// Runs one step, like [`run`](Self::run), with a push of `push` mm per tick² all
+    /// through it as well.
+    pub fn step(&mut self, push: Vec3, acceleration: impl Fn(Vec3) -> Vec3) {
+        let half_gain = |pos| to_units((acceleration(pos) + push) * Real::HALF, VEL_BITS);
+        let gain = half_gain(self.state().pos);
+        for (i, gain) in gain.into_iter().enumerate() {
+            self.vel[i] += gain;
+            let shift = VEL_BITS - POS_BITS;
+            let moved = (self.vel[i].unsigned_abs() + (1 << (shift - 1))) >> shift;
+            self.pos[i] += moved as i64 * self.vel[i].signum();
+        }
+        let gain = half_gain(from_units(self.pos, POS_BITS));
+        for (vel, gain) in self.vel.iter_mut().zip(gain) {
+            *vel += gain;
         }
     }
 }
@@ -331,6 +457,43 @@ mod tests {
         assert!(Orbit::from_state(mu(), faster(141), 0).is_some());
         assert!(Orbit::from_state(mu(), faster(142), 0).is_none());
         assert!(Orbit::from_state(mu(), faster(0), 0).is_none());
+    }
+
+    #[test]
+    fn escaping_follows_a_hyperbola() {
+        let circle = Orbit::circular(mu(), km(704), Angle::from_degrees(10)).at(0);
+        let mut state = circle;
+        state.vel = state.vel * Real::from_ratio(160, 100);
+        state.vel.y = Real::from_int(5000);
+        let Some(Conic::Open(open)) = Conic::from_state(mu(), state, 1000) else {
+            panic!("not open");
+        };
+        assert!(open.eccentricity() > Real::ONE);
+        let (off, slip) = far_apart(open.at(1000), state);
+        assert!(
+            off < Real::scaled(1, -8) && slip < Real::scaled(1, -20),
+            "{off:?} {slip:?}"
+        );
+        // Verlet agrees for an hour, through the lowest point and out to many radii.
+        let mut body = FreeBody::new(state);
+        for tick in (1000..=217_000).step_by(6000).skip(1) {
+            body.run(6000, |pos| gravity(mu(), pos));
+            let (off, _) = far_apart(body.state(), open.at(tick));
+            assert!(off < Real::from_int(200), "{tick}: {off:?}");
+        }
+        // Before the epoch too, and from the other side.
+        let earlier = open.at(0);
+        let again = Hyperbola::from_state(mu(), earlier, 0).unwrap();
+        let (off, slip) = far_apart(again.at(1000), state);
+        assert!(
+            off < Real::ONE && slip < Real::scaled(1, -10),
+            "{off:?} {slip:?}"
+        );
+        assert!(Hyperbola::from_state(mu(), circle, 0).is_none());
+        assert!(matches!(
+            Conic::from_state(mu(), circle, 0),
+            Some(Conic::Closed(_))
+        ));
     }
 
     proptest! {

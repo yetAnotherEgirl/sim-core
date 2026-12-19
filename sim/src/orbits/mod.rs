@@ -3,5 +3,6 @@
 
 pub mod bodies;
 pub mod orbit;
+pub mod patched;
 pub mod solve;
 pub mod watch;

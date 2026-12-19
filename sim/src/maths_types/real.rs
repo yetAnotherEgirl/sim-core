@@ -151,7 +151,68 @@ impl Real {
     pub fn squared(self) -> Self {
         self * self
     }
+
+    /// The natural logarithm, to within a few times 2^-60. Panics unless positive.
+    #[track_caller]
+    pub fn ln(self) -> Self {
+        assert!(self.mantissa > 0, "logarithm of a Real that isn't positive");
+        // self = f * 2^k, with f from 1 up to 2, and ln f = 2 atanh(s) for s below 1/3.
+        let k = i128::from(self.exponent + BITS - 1);
+        let m = i128::from(self.mantissa);
+        let s = ((m - ONE_62) << 62) / (m + ONE_62);
+        let squared = (s * s) >> 62;
+        let (mut sum, mut power, mut n) = (0, s, 1);
+        while power != 0 {
+            sum += power / n;
+            power = (power * squared) >> 62;
+            n += 2;
+        }
+        let whole = k.checked_mul(LN_2_100).expect("logarithm out of range");
+        Self::scaled(whole + (sum << 39), -100)
+    }
+
+    /// e to this power, to within a few parts in 2^60. Panics if the power is
+    /// more than about a million.
+    #[track_caller]
+    pub fn exp(self) -> Self {
+        let x = self.checked_to_scaled(100);
+        let x = x
+            .filter(|x| x.unsigned_abs() < 1 << 120)
+            .expect("power out of range");
+        // x = k ln 2 + r, with r at most half of ln 2.
+        let k = (x + LN_2_100 / 2).div_euclid(LN_2_100);
+        let r = (x - k * LN_2_100 + (1 << 37)) >> 38;
+        let (mut sum, mut term, mut n) = (ONE_62, ONE_62, 1);
+        while term != 0 {
+            term = ((term * r) >> 62) / n;
+            sum += term;
+            n += 1;
+        }
+        Self::scaled(sum, k as i32 - 62)
+    }
+
+    pub fn sinh(self) -> Self {
+        let up = self.exp();
+        (up - Self::ONE / up) * Self::HALF
+    }
+
+    pub fn cosh(self) -> Self {
+        let up = self.exp();
+        (up + Self::ONE / up) * Self::HALF
+    }
+
+    /// The inverse of [`sinh`](Self::sinh).
+    pub fn asinh(self) -> Self {
+        let size = self.abs();
+        let result = (size + (size.squared() + Self::ONE).sqrt()).ln();
+        if self.is_negative() { -result } else { result }
+    }
 }
+
+/// One, in units of 2^-62.
+const ONE_62: i128 = 1 << 62;
+/// The natural logarithm of 2, in units of 2^-100.
+const LN_2_100: i128 = 878_668_439_483_319_573_618_263_538_048;
 
 impl Add for Real {
     type Output = Self;
@@ -569,6 +630,44 @@ mod tests {
     }
 
     #[test]
+    fn logarithms_and_powers() {
+        let ratio = |a, b| Real::from_ratio(a, b);
+        // From 80-digit decimal arithmetic.
+        for (x, ln) in [
+            (
+                Real::HALF,
+                ratio(-6_931_471_805_599_453, 10_000_000_000_000_000),
+            ),
+            (
+                Real::from_int(10),
+                ratio(23_025_850_929_940_457, 10_000_000_000_000_000),
+            ),
+            (
+                Real::from_int(123_456_789),
+                ratio(186_314_017_661_680_180, 10_000_000_000_000_000),
+            ),
+            (Real::ONE, Real::ZERO),
+        ] {
+            assert!(close(x.ln(), ln, -52), "ln {x:?}: {:?}", x.ln());
+        }
+        let tiny = Real::scaled(1, -40);
+        assert!(close((Real::ONE + tiny).ln() / tiny, Real::ONE, -20));
+        let e = ratio(27_182_818_284_590_452, 10_000_000_000_000_000);
+        assert!(close(Real::ONE.exp(), e, -52));
+        assert_eq!(Real::ZERO.exp(), Real::ONE);
+        // e^-30 is 9.3576229688401746e-14.
+        let small = Real::from_int(-30).exp() * Real::from_int(100_000_000_000_000);
+        let small = small / ratio(93_576_229_688_401_746, 10_000_000_000_000_000);
+        assert!(close(small, Real::ONE, -50), "{small:?}");
+        let three = Real::from_int(3);
+        assert!(close(three.asinh().sinh(), three, -55));
+        assert!(close((-three).asinh().sinh(), -three, -55));
+        let c = three.cosh();
+        let s = three.sinh();
+        assert!(close(c.squared() - s.squared(), Real::ONE, -50));
+    }
+
+    #[test]
     fn turning_goes_from_x_towards_minus_z() {
         let turned = Vec3::X.turned(Angle::QUARTER);
         assert_eq!((turned.x, turned.z), (Real::ZERO, -Real::ONE));
@@ -621,6 +720,16 @@ mod tests {
             prop_assert!(close((back - angle).to_radians(), Real::ZERO, -56), "{:?}", back);
             let back = Angle::from_radians(angle.to_radians());
             prop_assert!(close((back - angle).to_turns(), Real::ZERO, -60));
+        }
+
+        #[test]
+        fn logarithms_undo_powers(numerator in -40_000i64..40_000, exponent in -80i32..80) {
+            let x = Real::from_ratio(numerator, 1000);
+            let back = x.exp().ln();
+            prop_assert!(close(back, x, -50), "{:?} {:?}", x, back);
+            let y = Real::scaled(numerator.abs().max(1).into(), exponent);
+            let back = y.ln().exp() / y;
+            prop_assert!(close(back, Real::ONE, -50), "{:?} {:?}", y, back);
         }
     }
 }

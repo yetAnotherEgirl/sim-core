@@ -26,8 +26,13 @@
 //!   `schedule` (cutting the world into islands), `island` (running one) and `cycle`
 //!   (loops and flows).
 //! - [`orbits`]: planets and moons in `bodies`, and how anything moves in space in
-//!   `orbit`. `watch` and `solve` tell in advance when something about that changes.
-//! - [`maths_types`]: exact numbers, vectors and ticks.
+//!   `orbit` and `patched` (spheres of influence). `watch` and `solve` tell in advance
+//!   when something about that changes.
+//! - [`ships`]: ships built from blocks, how they fly, and their routes between docking
+//!   pads, with flight plans run in advance; their rings, and docking.
+//! - [`physics`]: crates and robots in bubbles, felt gravity, and rapier, the only place
+//!   with floats.
+//! - [`maths_types`]: exact numbers, vectors, rotations and ticks.
 //! - [`data`]: items, recipes, belt tiers and bodies, read from files.
 
 pub mod data;
@@ -35,6 +40,8 @@ mod jump;
 pub mod maths_types;
 pub mod objects;
 pub mod orbits;
+pub mod physics;
+pub mod ships;
 pub mod world;
 
 pub use data::{BeltTierId, GameData, ItemId, RecipeId};
@@ -44,6 +51,9 @@ pub use maths_types::time::{TICKS_PER_SECOND, Tick};
 pub use objects::{BuildingKind, Entity, EntityId, InPort, OutPort};
 pub use orbits::bodies::{BodyId, Place};
 pub use orbits::watch::{Watch, WatchId};
+pub use physics::{Bubble, Kind, ThingId};
+pub use ships::design::{Block, Design, DriveMode, Part};
+pub use ships::{Cargo, Ship, ShipId, Stop};
 pub use world::command::{Command, Outcome, PlayerId, Rejection, Stamped};
 pub use world::layout::{Cell, GridId, Placement, Rotation};
 pub use world::notice::{About, Notice};
