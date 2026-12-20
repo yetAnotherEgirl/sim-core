@@ -188,7 +188,8 @@ mod tests {
             bodies,
             10 * DAY,
         );
-        assert!((16..=19).contains(&days.len()), "{days:?}");
+        // Inner planets passing in front of fornax may hide its centre for a moment.
+        assert!((16..=21).contains(&days.len()), "{days:?}");
         assert!(days.windows(2).all(|pair| pair[0].1 != pair[1].1));
         // The moon goes round faster than the sun does, so it rises less often.
         let moons = check(

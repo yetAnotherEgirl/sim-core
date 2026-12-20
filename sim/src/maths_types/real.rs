@@ -261,8 +261,31 @@ impl Mul for Real {
     type Output = Self;
 
     fn mul(self, rhs: Self) -> Self {
-        let product = i128::from(self.mantissa) * i128::from(rhs.mantissa);
-        Self::scaled(product, self.exponent + rhs.exponent)
+        let exponent = self.exponent + rhs.exponent;
+        let product =
+            u128::from(self.mantissa.unsigned_abs()) * u128::from(rhs.mantissa.unsigned_abs());
+        // Two mantissas of 63 bits make 125 or 126: then this is what `scaled` does,
+        // without having to find out how long the product is. Zero, or anything else,
+        // goes the long way.
+        if product >> 124 == 0 {
+            let product = i128::from(self.mantissa) * i128::from(rhs.mantissa);
+            return Self::scaled(product, exponent);
+        }
+        let excess = if product >> 125 == 0 { BITS - 1 } else { BITS };
+        let mut exponent = exponent + excess;
+        let mut mantissa = ((product >> (excess - 1)) + 1) >> 1;
+        if mantissa >> BITS != 0 {
+            mantissa >>= 1;
+            exponent += 1;
+        }
+        let mantissa = mantissa as i64;
+        Self {
+            mantissa: match (self.mantissa < 0) != (rhs.mantissa < 0) {
+                true => -mantissa,
+                false => mantissa,
+            },
+            exponent,
+        }
     }
 }
 
@@ -284,8 +307,21 @@ impl AddAssign for Real {
 }
 
 impl Ord for Real {
+    // As the sign of `self - other`, without working it out: mantissas all have 63
+    // significant bits, so of two with the same sign, the larger exponent is the larger.
     fn cmp(&self, other: &Self) -> Ordering {
-        (*self - *other).mantissa.cmp(&0)
+        let (a, b) = (self.mantissa, other.mantissa);
+        match a.signum().cmp(&b.signum()) {
+            Ordering::Equal if a == 0 => Ordering::Equal,
+            Ordering::Equal => {
+                let larger = self
+                    .exponent
+                    .cmp(&other.exponent)
+                    .then(a.abs().cmp(&b.abs()));
+                if a > 0 { larger } else { larger.reverse() }
+            }
+            sign => sign,
+        }
     }
 }
 
@@ -697,6 +733,25 @@ mod tests {
     }
 
     proptest! {
+        /// The quick ways of multiplying and comparing give the very bits of the long
+        /// ways: a scaled product, and the sign of a difference.
+        #[test]
+        fn quick_ways_change_nothing(
+            a: i64, b: i64, ea in -300i32..300, eb in -300i32..300, zero in 0u8..8,
+        ) {
+            let x = Real::scaled(i128::from(a), ea);
+            let y = match zero {
+                0 => Real::ZERO,
+                1 => x,
+                2 => -x,
+                _ => Real::scaled(i128::from(b), eb),
+            };
+            let long = Real::scaled(i128::from(x.mantissa) * i128::from(y.mantissa), x.exponent + y.exponent);
+            prop_assert_eq!(x * y, long);
+            prop_assert_eq!(x.cmp(&y), (x - y).mantissa.cmp(&0));
+            prop_assert_eq!(y.cmp(&x), (y - x).mantissa.cmp(&0));
+        }
+
         #[test]
         fn arithmetic_agrees_with_integers(a in -1i64 << 30..1 << 30, b in -1i64 << 30..1 << 30) {
             let [x, y] = [a, b].map(Real::from_int);

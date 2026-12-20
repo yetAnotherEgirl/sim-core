@@ -111,6 +111,42 @@ impl Orbit {
         self.mu
     }
 
+    /// Towards the lowest point. For a circle, where it was at its epoch.
+    pub fn lowest(&self) -> Vec3 {
+        self.lowest
+    }
+
+    /// Square to the plane it goes round in, the way that it goes round anticlockwise
+    /// seen from the end it points to.
+    pub fn normal(&self) -> Vec3 {
+        self.lowest.cross(self.ahead)
+    }
+
+    /// The first tick from `after` on at which it is at its lowest point.
+    pub fn next_lowest(&self, after: Tick) -> Tick {
+        self.next_at(after, Angle::ZERO)
+    }
+
+    /// The first tick from `after` on at which it is at its highest point.
+    pub fn next_highest(&self, after: Tick) -> Tick {
+        self.next_at(after, Angle::HALF)
+    }
+
+    /// The first tick from `after` on at which the mean anomaly is about `anomaly`.
+    fn next_at(&self, after: Tick, anomaly: Angle) -> Tick {
+        // Forwards, so a part of a turn from 0 up to 1.
+        let left = Real::scaled((anomaly - self.mean_anomaly(after)).0.into(), -64);
+        after + (left / self.motion).to_int().unsigned_abs()
+    }
+
+    /// Its tilt from the equator of the body: 0 for one that goes round the way bodies
+    /// turn, a quarter turn over the poles, and half a turn the other way round.
+    pub fn inclination(&self) -> Angle {
+        let normal = self.normal();
+        let across = Vec3::new(normal.x, Real::ZERO, normal.z).length();
+        Angle::atan2(across, normal.y)
+    }
+
     /// Radians of the mean anomaly per tick: for a circle, how fast it goes round.
     pub fn angular_rate(&self) -> Real {
         self.motion * Real::TAU
@@ -230,6 +266,16 @@ impl Hyperbola {
         self.eccentricity
     }
 
+    /// The tick at which it is at its lowest point, if that isn't before tick 0.
+    pub fn lowest_tick(&self) -> Option<Tick> {
+        let since = (self.anomaly / self.motion).to_int();
+        Tick::try_from(i128::from(self.epoch) - i128::from(since)).ok()
+    }
+
+    pub fn normal(&self) -> Vec3 {
+        self.lowest.cross(self.ahead)
+    }
+
     pub fn at(&self, tick: Tick) -> State {
         let e = self.eccentricity;
         let since = i128::from(tick) - i128::from(self.epoch);
@@ -275,6 +321,23 @@ impl Conic {
         match self {
             Self::Closed(orbit) => orbit.at(tick),
             Self::Open(hyperbola) => hyperbola.at(tick),
+        }
+    }
+
+    /// The first tick from `after` on at which it is at its lowest point, if it gets
+    /// there again.
+    pub fn next_lowest(&self, after: Tick) -> Option<Tick> {
+        match self {
+            Self::Closed(orbit) => Some(orbit.next_lowest(after)),
+            Self::Open(hyperbola) => hyperbola.lowest_tick().filter(|&t| t >= after),
+        }
+    }
+
+    /// Square to the plane it goes round in.
+    pub fn normal(&self) -> Vec3 {
+        match self {
+            Self::Closed(orbit) => orbit.normal(),
+            Self::Open(hyperbola) => hyperbola.normal(),
         }
     }
 }

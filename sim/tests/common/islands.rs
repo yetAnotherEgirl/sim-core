@@ -70,6 +70,9 @@ enum Step {
     /// A furnace for something the line carries, perhaps behind a filter
     /// splitter that sends the rest to a storage.
     Craft(Index, Option<Index>),
+    /// A furnace that picks its recipe by whatever comes, with another source
+    /// joined to the line through a merger, so that kinds mix.
+    Smelt(Source),
     /// A crafter, if something else can bring the other input.
     Assemble(Index, Source),
     /// Adds another source through a merger.
@@ -125,6 +128,7 @@ fn line(from: impl Strategy<Value = Source>, max_steps: usize) -> impl Strategy<
     let index = any::<Index>;
     let step = prop_oneof![
         4 => (index(), prop::option::of(index())).prop_map(|(r, rest)| Step::Craft(r, rest)),
+        2 => source().prop_map(Step::Smelt),
         2 => (index(), source()).prop_map(|(r, other)| Step::Assemble(r, other)),
         1 => source().prop_map(Step::Join),
     ];
@@ -363,6 +367,15 @@ impl Layout {
         let mut from = self.source(&line.from);
         for step in &line.steps {
             match step {
+                Step::Smelt(other) => {
+                    let other = self.source(other);
+                    let merger = self.place(BuildingKind::Merger);
+                    self.connect(from, merger, 0, pipe());
+                    self.connect(other, merger, 1, pipe());
+                    let machine = self.place(BuildingKind::Furnace);
+                    self.connect(out(merger, 0), machine, 0, pipe());
+                    from = out(machine, 0);
+                }
                 Step::Craft(index, rest) => {
                     let kinds = self.carried(from);
                     let takes = |r: &Recipe| kinds.contains(&r.inputs[0].item);

@@ -8,7 +8,7 @@
 //!
 //! All positions are in the fixed frame of a body: see [`bodies`](crate::orbits::bodies).
 
-use crate::data::{BuildingKind, GameData};
+use crate::data::{BuildingKind, GameData, ItemId};
 use crate::maths_types::fx::Mm;
 use crate::maths_types::real::{Angle, Pos, Real, Vec3};
 use crate::objects::{EntityId, InPort, OutPort};
@@ -111,13 +111,14 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// One at a point of the surface below or above `at`, with y straight up and x
-    /// `heading` anticlockwise from east. `None` at the centre of the body.
+    /// One at a point of the ground (the terrain) below or above `at`, with y straight
+    /// up and x `heading` anticlockwise from east. `None` at the centre of the body.
     pub fn on_surface(body: &Body, at: Pos, heading: Angle) -> Option<Self> {
-        let at = Vec3::from(at);
-        if at.length().is_zero() {
+        if at == Pos::default() {
             return None;
         }
+        let height = body.terrain.height([at.x.0, at.y.0, at.z.0]);
+        let at = Vec3::from(at);
         let up = at.unit();
         // At the poles there is no east.
         let east = Vec3::Y.cross(up);
@@ -130,7 +131,7 @@ impl Frame {
         let (sin, cos) = heading.sin_cos();
         let x = east * cos + north * sin;
         Some(Self {
-            origin: (up * body.radius.into()).to_pos(),
+            origin: (up * Real::from(Mm(body.radius.0 + height.0))).to_pos(),
             x,
             y: up,
             z: x.cross(up),
@@ -368,6 +369,13 @@ impl Layout {
         })
     }
 
+    /// The ore deposit under the middle of a building, if it has a position.
+    pub fn deposit(&self, id: EntityId, data: &GameData) -> Option<Option<ItemId>> {
+        let placement = self.buildings.get(&id)?;
+        let grid = self.grids.get(&placement.grid)?;
+        Some(deposit_under(grid, placement, data))
+    }
+
     pub fn belts(&self) -> impl Iterator<Item = (EntityId, &Curve)> {
         self.belts.iter().map(|(&id, curve)| (id, curve))
     }
@@ -432,11 +440,7 @@ impl Layout {
             return Err(Rejection::BadSize);
         }
         let on = data.bodies().get(body).ok_or(Rejection::NoSuchBody)?;
-        let reach = Mm(2 * on.radius.0);
-        if [at.x, at.y, at.z].iter().any(|c| *c < -reach || *c > reach) {
-            return Err(Rejection::TooFar);
-        }
-        let frame = Frame::on_surface(on, at, heading).ok_or(Rejection::TooFar)?;
+        let frame = ground_at(on, at, heading)?;
         let near = || {
             let grids = self.grids.iter();
             grids.filter(|(_, grid)| grid.body == body && !grid.foundations.is_empty())
@@ -524,11 +528,7 @@ impl Layout {
         data: &GameData,
     ) -> Result<(Grid, Placement), Rejection> {
         let on = data.bodies().get(body).ok_or(Rejection::NoSuchBody)?;
-        let reach = Mm(2 * on.radius.0);
-        if [at.x, at.y, at.z].iter().any(|c| *c < -reach || *c > reach) {
-            return Err(Rejection::TooFar);
-        }
-        let frame = Frame::on_surface(on, at, heading).ok_or(Rejection::TooFar)?;
+        let frame = ground_at(on, at, heading)?;
         let placement = Placement {
             kind,
             grid: GridId(self.next_grid),
@@ -760,6 +760,31 @@ impl Layout {
     }
 }
 
+/// The ore deposit under the middle of a building.
+pub(crate) fn deposit_under(grid: &Grid, placement: &Placement, data: &GameData) -> Option<ItemId> {
+    let [lo, hi] = placement.corners();
+    let middle = Pos::new((lo.x.0 + hi.x.0) / 2, 0, (lo.z.0 + hi.z.0) / 2);
+    let at = grid.frame.place(middle);
+    let terrain = data.terrain(grid.body)?;
+    terrain.sample([at.x.0, at.y.0, at.z.0]).deposit
+}
+
+/// The frame on the ground at a point where something may be built.
+fn ground_at(on: &Body, at: Pos, heading: Angle) -> Result<Frame, Rejection> {
+    let reach = Mm(2 * on.radius.0);
+    if [at.x, at.y, at.z].iter().any(|c| *c < -reach || *c > reach) {
+        return Err(Rejection::TooFar);
+    }
+    if !on.terrain.has_ground() {
+        return Err(Rejection::NoGround);
+    }
+    let frame = Frame::on_surface(on, at, heading).ok_or(Rejection::TooFar)?;
+    if on.terrain.sample([at.x.0, at.y.0, at.z.0]).liquid.is_some() {
+        return Err(Rejection::UnderLiquid);
+    }
+    Ok(frame)
+}
+
 /// One end of a belt, facing away from the point next to it.
 fn end_of(curve: &Curve, end: usize, next: usize) -> Spot {
     let [pos, next] = [end, next].map(|i| curve.points[i]);
@@ -946,7 +971,8 @@ mod tests {
         ] {
             let frame = Frame::on_surface(body, at, Angle::from_degrees(30)).unwrap();
             let height = Vec3::from(frame.origin).length();
-            assert_eq!(height.to_int(), 640_000_000);
+            let ground = body.terrain.height([at.x.0, at.y.0, at.z.0]).0;
+            assert_eq!(height.to_int(), 640_000_000 + ground);
             for (a, b, c) in [
                 (frame.x, frame.y, frame.z),
                 (frame.y, frame.z, frame.x),

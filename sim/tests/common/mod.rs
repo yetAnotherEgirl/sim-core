@@ -11,7 +11,7 @@ pub mod islands;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use sim::data::Recipe;
-use sim::objects::Machine;
+use sim::objects::{Choice, Machine};
 use sim::{
     BeltTierId, BuildingKind, Command, Entity, EntityId, GameData, InPort, ItemId, Mm, OutPort,
     Outcome, PlayerId, RecipeId, Stamped, Tick, World,
@@ -154,7 +154,8 @@ pub fn scenario() -> impl Strategy<Value = Vec<Stamped>> {
 #[derive(Clone, Debug)]
 struct Building {
     kind: BuildingKind,
-    recipe: RecipeId,
+    /// None leaves a furnace to pick its own.
+    recipe: Option<RecipeId>,
     filters: [Option<ItemId>; 3],
 }
 
@@ -217,12 +218,14 @@ fn recipe(kind: BuildingKind, copper: bool) -> BoxedStrategy<RecipeId> {
 fn building(kind: BoxedStrategy<BuildingKind>, copper: bool) -> impl Strategy<Value = Building> {
     kind.prop_flat_map(move |kind| {
         let filter = || prop::option::weighted(0.4, item(copper));
-        (recipe(kind, copper), [filter(), filter(), filter()]).prop_map(move |(recipe, filters)| {
-            Building {
-                kind,
-                recipe,
-                filters,
-            }
+        let recipe = match kind.picks_recipe() {
+            true => prop::option::weighted(0.6, recipe(kind, copper)).boxed(),
+            false => recipe(kind, copper).prop_map(Some).boxed(),
+        };
+        (recipe, [filter(), filter(), filter()]).prop_map(move |(recipe, filters)| Building {
+            kind,
+            recipe,
+            filters,
         })
     })
 }
@@ -340,7 +343,9 @@ impl Builder {
         let id = self
             .send(Command::PlaceBuilding { kind })
             .expect("always valid");
-        if kind.is_machine() {
+        if kind.is_machine()
+            && let Some(recipe) = recipe
+        {
             self.send(Command::SetRecipe {
                 machine: id,
                 recipe,
@@ -381,6 +386,11 @@ impl Builder {
             return;
         };
         prefer(&mut ins, |to| match self.scratch.entity(to.entity) {
+            Some(Entity::Machine(m)) if picks(m) => {
+                let data = self.scratch.data();
+                let mut items = carried[&from.entity].iter();
+                items.any(|&item| data.recipe_for_input(m.kind, item).is_some())
+            }
             Some(Entity::Machine(m)) => self.recipe_of(m).is_some_and(|recipe| {
                 let mut inputs = recipe.inputs.iter();
                 inputs.any(|stack| carried[&from.entity].contains(&stack.item))
@@ -402,7 +412,7 @@ impl Builder {
     }
 
     fn recipe_of(&self, machine: &Machine) -> Option<Recipe> {
-        self.scratch.data().recipe(machine.recipe?).cloned()
+        self.scratch.data().recipe(machine.recipe.id()?).cloned()
     }
 
     /// The items that could come out of each entity.
@@ -419,11 +429,20 @@ impl Builder {
         // Follow the links until nothing spreads any further.
         loop {
             let before = carried.clone();
+            let data = self.scratch.data();
             for (from, to) in self.scratch.links() {
-                if !matches!(self.scratch.entity(to.entity), Some(Entity::Machine(_))) {
-                    let items = carried[&from.entity].clone();
-                    carried.entry(to.entity).or_default().extend(items);
-                }
+                let items = carried[&from.entity].clone();
+                let items: BTreeSet<ItemId> = match self.scratch.entity(to.entity) {
+                    // What it makes of them, if it picks its recipe by them.
+                    Some(Entity::Machine(m)) if picks(m) => (items.into_iter())
+                        .filter_map(|item| data.recipe_for_input(m.kind, item))
+                        .flat_map(|id| data.recipe(id).expect("found").outputs.clone())
+                        .map(|stack| stack.item)
+                        .collect(),
+                    Some(Entity::Machine(_)) => continue,
+                    _ => items,
+                };
+                carried.entry(to.entity).or_default().extend(items);
             }
             if carried == before {
                 return carried;
@@ -488,6 +507,11 @@ impl Builder {
             }
         }
     }
+}
+
+/// Whether a machine picks its recipe by what it is given, now and later.
+pub fn picks(machine: &Machine) -> bool {
+    machine.kind.picks_recipe() && !matches!(machine.recipe, Choice::Set(_))
 }
 
 /// Keeps only what `wanted` matches, unless that is nothing.
@@ -575,7 +599,8 @@ fn rename_entities(cmd: &mut Command, rename: impl Fn(EntityId) -> EntityId) {
         | Command::SetSpin { .. }
         | Command::Drop { .. }
         | Command::Walk { .. }
-        | Command::RemoveThing { .. } => {}
+        | Command::RemoveThing { .. }
+        | Command::SetOrbit { .. } => {}
     }
 }
 

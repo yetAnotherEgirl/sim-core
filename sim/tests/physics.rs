@@ -255,7 +255,8 @@ fn robots_walk_and_jump() {
     let robot = thing(&world, 0);
     assert!(robot.grounded && robot.still, "{robot:?}");
     // Standing on the ground: its middle is its radius above it.
-    assert!((robot.rigid.at[1] - 400_000).abs() < 1000, "{robot:?}");
+    // (The ground is a heightfield, which a resting ball sinks into by a millimetre.)
+    assert!((robot.rigid.at[1] - 400_000).abs() < 2000, "{robot:?}");
     // 9.81 m/s² less what the turning of the planet takes away at the equator.
     let felt = world.felt(ThingId(0)).unwrap() * Real::from_int(3600);
     assert!(
@@ -416,4 +417,161 @@ fn rings_are_the_same_however_time_passes() {
     assert_eq!(lazy.state_hash(), stepped.state_hash());
     let robot = thing(&stepped, 0);
     assert!(robot.grounded, "{robot:?}");
+}
+
+/// A place on a body where the terrain is like `wanted`, as the origin of a bubble.
+fn ground_where(
+    body: BodyId,
+    wanted: impl Fn(&sim::terrain::Sample) -> bool,
+) -> (Bubble, sim::terrain::Sample) {
+    let data = GameData::built_in();
+    let terrain = data.terrain(body).unwrap();
+    let r = data.bodies().get(body).unwrap().radius.0;
+    for i in 0..20_000i64 {
+        let y = r - (2 * i + 1) * r / 20_000;
+        let across = (r * r - y * y).isqrt();
+        let (s, c) = Angle::from_degrees(i * 137).sin_cos();
+        let origin = Pos::new(
+            (Real::from_int(across) * c).to_int(),
+            y,
+            (Real::from_int(across) * s).to_int(),
+        );
+        let sample = terrain.sample([origin.x.0, origin.y.0, origin.z.0]);
+        if wanted(&sample) {
+            let heading = Angle::ZERO;
+            return (
+                Bubble::Ground {
+                    body,
+                    origin,
+                    heading,
+                },
+                sample,
+            );
+        }
+    }
+    panic!("nowhere")
+}
+
+/// Deep water on solum: the bubble, and the height of the sea above its floor, in µm.
+fn sea() -> (Bubble, i64) {
+    let (bubble, sample) = ground_where(SOLUM, |s| {
+        s.liquid
+            .is_some_and(|(_, level)| level.0 - s.height.0 > 20_000)
+    });
+    let (_, level) = sample.liquid.unwrap();
+    (bubble, (level.0 - sample.height.0) * 1000)
+}
+
+/// Robots float in water, swim where they are told, dive and come up again; crates
+/// float too. Nothing walks on the sea floor.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn robots_swim() {
+    let (bubble, surface) = sea();
+    let mut world = World::with_data(Arc::new(GameData::built_in()));
+    // Five metres under.
+    send(
+        &mut world,
+        Command::Drop {
+            bubble,
+            at: [0, surface - 5_000_000, 0],
+            kind: Kind::Robot,
+        },
+    );
+    send(
+        &mut world,
+        Command::Drop {
+            bubble,
+            at: [3_000_000, surface - 2_000_000, 0],
+            kind: Kind::Crate,
+        },
+    );
+    steps(&mut world, 40 * TICKS_PER_SECOND);
+    let robot = thing(&world, 0);
+    // Up at the surface, mostly under it, and floating still.
+    let below = surface - robot.rigid.at[1];
+    assert!((0..400_000).contains(&below), "{below} {robot:?}");
+    assert!(!robot.grounded && robot.still, "{robot:?}");
+    let crate_ = thing(&world, 1);
+    let below = surface - crate_.rigid.at[1];
+    assert!((-250_000..250_000).contains(&below), "{below} {crate_:?}");
+
+    // Swimming along: slower than walking.
+    let swim = |dir| Command::Walk {
+        thing: ThingId(0),
+        dir,
+        jump: false,
+    };
+    send(&mut world, swim([1000, 0, 0]));
+    steps(&mut world, 4 * TICKS_PER_SECOND);
+    let along = thing(&world, 0).rigid.at[0] - robot.rigid.at[0];
+    assert!((3_000_000..6_500_000).contains(&along), "{along}");
+    // Diving.
+    send(&mut world, swim([0, -1000, 0]));
+    steps(&mut world, 3 * TICKS_PER_SECOND);
+    let dived = thing(&world, 0).rigid.at[1];
+    assert!(surface - dived > 2_000_000, "{}", surface - dived);
+    // Let go, it comes up again.
+    send(&mut world, swim([0, 0, 0]));
+    steps(&mut world, 30 * TICKS_PER_SECOND);
+    let robot = thing(&world, 0);
+    assert!(
+        (0..400_000).contains(&(surface - robot.rigid.at[1])),
+        "{robot:?}"
+    );
+}
+
+/// On uneven ground and in water, physics gives the same at any speed of time, and
+/// after a save.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn terrain_is_the_same_however_time_passes() {
+    const END: Tick = 3 * MINUTE;
+    // On the steep side of a crater, where things roll and slide.
+    let (slope, _) = ground_where(PULVARIS, |s| s.height.0 < -500_000);
+    let (water, surface) = sea();
+    let start = || {
+        let mut world = World::with_data(Arc::new(GameData::built_in()));
+        let drops = [
+            (slope, [0, 3_000_000, 0], Kind::Crate),
+            (slope, [2_000_000, 3_000_000, 1_000_000], Kind::Robot),
+            (water, [0, surface - 3_000_000, 0], Kind::Robot),
+            (water, [1_000_000, surface + 1_000_000, 0], Kind::Crate),
+        ];
+        for (bubble, at, kind) in drops {
+            send(&mut world, Command::Drop { bubble, at, kind });
+        }
+        world.step();
+        let walk = |thing, dir| Command::Walk {
+            thing: ThingId(thing),
+            dir,
+            jump: false,
+        };
+        send(&mut world, walk(1, [600, 0, 300]));
+        send(&mut world, walk(2, [-500, -200, 700]));
+        world
+    };
+    let mut stepped = start();
+    while stepped.tick() < END {
+        stepped.step();
+    }
+    for speed in [7, 600, 10_000] {
+        let mut warped = start();
+        while warped.tick() < END {
+            warped.pass_to((warped.tick() + speed).min(END));
+        }
+        warped.settle();
+        assert_eq!(warped.state_hash(), stepped.state_hash(), "{speed}");
+    }
+    let mut world = start();
+    world.jump_to(END / 2);
+    let saved = postcard::to_stdvec(world.state()).unwrap();
+    let state = postcard::from_bytes(&saved).unwrap();
+    let mut loaded = World::from_state(Arc::new(GameData::built_in()), state).unwrap();
+    loaded.jump_to(END);
+    assert_eq!(loaded.state_hash(), stepped.state_hash());
+    // The crate slid or rolled down from where it was dropped.
+    let crate_ = thing(&stepped, 0);
+    let moved = crate_.rigid.at[0].abs() + crate_.rigid.at[2].abs();
+    assert!(moved > 100_000, "{crate_:?}");
 }

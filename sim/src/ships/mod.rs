@@ -9,6 +9,8 @@
 //! - `design`: blocks and parts, and the mass, balance and drive that follow from them.
 //! - `flight`: one tick of motion: guidance, turning, the drive, spheres of influence.
 //! - `route`: planning flights between pads, and when the way is clear to leave.
+//! - `insertion`: planning flights into a stable orbit around a body.
+//! - `track`: where ships will be, to draw their ways and find close approaches.
 //! - `plan`: a whole flight, run once when it starts, to rebuild any tick of it from.
 //! - `orders`: what commands and events at known ticks do to ships.
 //! - `spin`: how rings turn.
@@ -17,10 +19,12 @@
 pub mod design;
 pub mod dock;
 pub mod flight;
-pub(crate) mod orders;
+pub mod insertion;
+pub mod orders;
 pub mod plan;
 pub mod route;
 pub mod spin;
+pub mod track;
 
 use crate::maths_types::real::Vec3;
 use crate::maths_types::rotation::Quat;
@@ -30,6 +34,7 @@ use crate::orbits::bodies::{Bodies, BodyId, Place};
 use crate::orbits::orbit::{Conic, FreeBody, State};
 use crate::physics::Rigid;
 use design::{Design, DriveMode, Specs};
+use insertion::{Burn, OrbitTarget};
 use serde::{Deserialize, Serialize};
 use spin::Spin;
 use std::collections::BTreeMap;
@@ -139,6 +144,7 @@ pub struct Route {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// Linked to the pad of the stop. Leaves at `leave`, if the way is clear then.
+    /// A ship given a route away from the ground waits like this too, coasting.
     Docked { leave: Tick },
     /// Starts docking when the last leg ends, if it is close enough to the pad.
     Flying {
@@ -150,6 +156,15 @@ pub enum Phase {
     },
     /// Settling onto the pad. Docked at `until` if it stands on it then.
     Docking { until: Tick },
+    /// Flying into an orbit: the burns in turn, coasting between them. When the last
+    /// ends it leaves the route and coasts on in the orbit. A route flying into an
+    /// orbit has no stops.
+    Orbit {
+        target: OrbitTarget,
+        burns: Vec<Burn>,
+        burn: u16,
+        aim: Option<Aim>,
+    },
     // Only append: saves store the position.
 }
 
@@ -192,6 +207,10 @@ pub struct Ships {
 impl Ships {
     pub fn is_empty(&self) -> bool {
         self.ships.is_empty() && self.next == 0
+    }
+
+    pub fn contains(&self, id: ShipId) -> bool {
+        self.ships.contains_key(&id)
     }
 
     pub fn get(&self, id: ShipId) -> Option<&Ship> {
@@ -242,6 +261,14 @@ impl Ships {
 }
 
 impl Ship {
+    /// The body whose pull counts for it, or that it stands on.
+    pub fn frame(&self) -> BodyId {
+        match &self.motion {
+            Motion::Landed { place, .. } | Motion::Docking { place, .. } => place.body,
+            Motion::Flying { frame, .. } | Motion::Coasting { frame, .. } => *frame,
+        }
+    }
+
     /// When it next docks or leaves: the only times it changes anything else.
     pub fn due(&self) -> Option<Tick> {
         if self.manual.is_some() {
@@ -251,6 +278,42 @@ impl Ship {
             Phase::Docked { leave } => Some(*leave),
             Phase::Flying { legs, .. } => legs.last().map(|leg| leg.arrive),
             Phase::Docking { until } => Some(*until),
+            Phase::Orbit { burns, .. } => burns.last().map(|burn| burn.arrive),
+        }
+    }
+
+    /// The burns of the flight into orbit it is on, if it is on one.
+    pub fn burns(&self) -> &[Burn] {
+        match self.route.as_ref().map(|route| &route.phase) {
+            Some(Phase::Orbit { burns, .. }) => burns,
+            _ => &[],
+        }
+    }
+
+    /// Whether one of its burns into orbit runs during tick `now`.
+    pub fn burn_due(&self, now: Tick) -> bool {
+        self.burns()
+            .iter()
+            .any(|b| b.start <= now && now < b.arrive)
+    }
+
+    /// The first tick from `now` on at which one of its burns into orbit starts.
+    pub fn next_burn(&self, now: Tick) -> Option<Tick> {
+        self.burns()
+            .iter()
+            .map(|b| b.start)
+            .find(|&start| start >= now)
+    }
+
+    /// Whether nothing guides it during tick `now`: it has no route, or is between
+    /// burns into orbit. It may then coast.
+    pub fn is_unguided(&self, now: Tick) -> bool {
+        match self.route.as_ref().map(|route| &route.phase) {
+            None => true,
+            Some(Phase::Orbit { .. }) => !self.burn_due(now),
+            // Away from the ground, it waits for a clear way on rails.
+            Some(Phase::Docked { .. }) => self.landed_at().is_none(),
+            Some(_) => false,
         }
     }
 

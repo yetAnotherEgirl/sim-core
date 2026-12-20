@@ -9,6 +9,15 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 ron = "0.12"
 rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
 
+[build-dependencies]
+# For the static maps of the bodies.
+serde = { version = "1", features = ["derive"] }
+ron = "0.12"
+
+[features]
+# Times spans of work in `World::take_profile`. Never changes a result.
+profile = []
+
 [dev-dependencies]
 proptest = "1"
 

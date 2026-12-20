@@ -17,12 +17,13 @@
 use super::design::ShipData;
 use super::spin::radians;
 use super::{Aim, Attitude, Motion, Phase, Ship};
+use crate::maths_types::fx::Mm;
 use crate::maths_types::real::{Real, Vec3};
 use crate::maths_types::rotation::Quat;
 use crate::maths_types::time::{TICKS_PER_SECOND, Tick};
 use crate::orbits::bodies::{Bodies, BodyId, Place};
 use crate::orbits::orbit::{Conic, FreeBody, State, gravity};
-use crate::orbits::patched::{is_underground, next_crossing, switch};
+use crate::orbits::patched::{ground_height, is_underground, next_crossing, switch};
 
 /// Units of a stored rate of turning: 2^-50 radians per tick.
 const SPIN_BITS: i32 = 50;
@@ -91,7 +92,7 @@ impl Ship {
                 self.lift_off(now, bodies);
             }
             Motion::Coasting { next, .. } => {
-                if is_steered {
+                if is_steered || self.burn_due(now) {
                     let (frame, state) = self.state(bodies, now);
                     let turn = self.attitude().quat();
                     self.motion = flying(frame, state, Attitude::new(turn, Vec3::default()));
@@ -108,24 +109,53 @@ impl Ship {
     }
 
     /// Runs every tick from `from` up to `to`, but skips over those where nothing can
-    /// happen.
-    pub fn run(&mut self, from: Tick, to: Tick, bodies: &Bodies, data: &ShipData) {
+    /// happen. Returns how many ticks it ran, and how many of them docking.
+    pub fn run(&mut self, from: Tick, to: Tick, bodies: &Bodies, data: &ShipData) -> (u64, u64) {
         let mut now = from;
+        let (mut ran, mut docking) = (0, 0);
         while now < to {
             let is_steered = self.manual.is_some_and(|m| !m.is_idle()) || self.rings_push(now);
             match self.motion {
-                Motion::Landed { .. } if !self.manual.is_some_and(|m| m.throttle > 0) => return,
+                Motion::Landed { .. } if !self.manual.is_some_and(|m| m.throttle > 0) => break,
                 Motion::Coasting { next, .. } if !is_steered => {
                     if next >= to {
-                        return;
+                        break;
                     }
                     now = next;
                 }
+                Motion::Docking { .. } => docking += 1,
                 _ => {}
             }
             self.advance(now, bodies, data);
+            ran += 1;
             now += 1;
         }
+        (ran, docking)
+    }
+
+    /// Whether [`run`](Self::run) runs it tick by tick from `now` on, rather than leaving
+    /// it on rails or on the ground.
+    pub fn runs_every_tick(&self, now: Tick) -> bool {
+        let is_steered = self.manual.is_some_and(|m| !m.is_idle()) || self.rings_push(now);
+        match self.motion {
+            Motion::Landed { .. } => self.manual.is_some_and(|m| m.throttle > 0),
+            Motion::Coasting { .. } => is_steered || self.burn_due(now),
+            Motion::Flying { .. } | Motion::Docking { .. } => true,
+        }
+    }
+
+    /// Whether [`run`](Self::run) advances it during tick `now`: as
+    /// [`runs_every_tick`](Self::runs_every_tick), or a coasting ship at its next event.
+    pub fn runs_at(&self, now: Tick) -> bool {
+        match self.motion {
+            Motion::Coasting { next, .. } if !self.runs_every_tick(now) => next <= now,
+            _ => self.runs_every_tick(now),
+        }
+    }
+
+    /// Which way it faces now, as for [`Attitude::turn`].
+    pub(crate) fn attitude_turn(&self) -> [i64; 4] {
+        self.attitude().turn
     }
 
     /// Its attitude now, along the axes of its frame, if it isn't on the ground.
@@ -171,8 +201,9 @@ impl Ship {
 
     /// Comes to rest on the ground below where it is.
     fn land(&mut self, frame: BodyId, state: State, turn: Quat, now: Tick, bodies: &Bodies) {
-        let radius = Real::from(bodies.get(frame).expect("its frame").radius);
-        let below = state.pos.unit() * radius;
+        let radius = bodies.get(frame).expect("its frame").radius;
+        let ground = ground_height(bodies, frame, state.pos, now);
+        let below = state.pos.unit() * Real::from(Mm(radius.0 + ground.0));
         let back = Quat::around(Vec3::Y, -bodies.facing(frame, now));
         self.motion = Motion::Landed {
             place: Place {
@@ -187,13 +218,22 @@ impl Ship {
     }
 
     /// Starts coasting from where it is, or goes on flying if that isn't on a conic.
-    fn coast(&mut self, frame: BodyId, state: State, turn: Quat, now: Tick, bodies: &Bodies) {
+    /// It is looked at again when its next burn into orbit starts, if it has one.
+    pub(crate) fn coast(
+        &mut self,
+        frame: BodyId,
+        state: State,
+        turn: Quat,
+        now: Tick,
+        bodies: &Bodies,
+    ) {
         let mu = bodies.get(frame).expect("its frame").mu;
         let Some(conic) = Conic::from_state(mu, state, now) else {
             self.motion = flying(frame, state, Attitude::new(turn, Vec3::default()));
             return;
         };
         let until = now.saturating_add(LOOK_AHEAD);
+        let until = self.next_burn(now).map_or(until, |start| start.min(until));
         let next = next_crossing(bodies, frame, &conic, now + 1, until).unwrap_or(until);
         self.motion = Motion::Coasting {
             frame,
@@ -213,7 +253,7 @@ impl Ship {
         };
         let state = conic.at(now);
         let turn = Quat::from_units(turn);
-        if is_underground(bodies, frame, &state) {
+        if is_underground(bodies, frame, &state, now) {
             self.land(frame, state, turn, now, bodies);
             return;
         }
@@ -238,9 +278,7 @@ impl Ship {
         let drive = self.specs.drive(self.mode, data);
         // mm per tick² at full throttle.
         let most = drive.thrust / mass;
-        let inertia = self
-            .specs
-            .turning_inertia(self.propellant, self.cargo, data);
+        let (inertia, axial) = self.specs.inertias(self.propellant, self.cargo, data);
         let ticks = Real::from_int(TICKS_PER_SECOND as i64);
         let alpha = self.specs.torque / inertia / ticks.squared();
         let fastest = data.max_turn();
@@ -248,7 +286,6 @@ impl Ship {
         let turn = attitude.quat();
         let forward = turn.rotate(Vec3::Y);
         // What the rings' motors push them by, they push the hull back by.
-        let axial = self.specs.axial_inertia(self.propellant, self.cargo, data);
         let spin = attitude.spin() - forward * (self.ring_torque(now) / axial);
         let mut report = Report::default();
         // The way to face and how hard to push, or for a hand-flown ship the rate of
@@ -312,7 +349,7 @@ impl Ship {
         body.step(push, |pos| gravity(mu, pos));
         let after = now + 1;
         let state = body.state();
-        if is_underground(bodies, frame, &state) {
+        if is_underground(bodies, frame, &state, after) {
             self.land(frame, state, turn, after, bodies);
             return report;
         }
@@ -320,7 +357,8 @@ impl Ship {
             Some((frame, state)) => (frame, FreeBody::new(state)),
             None => (frame, body),
         };
-        let spin = match self.manual.is_none() && self.route.is_none() && spin.length() <= alpha {
+        let is_unguided = self.is_unguided(after);
+        let spin = match self.manual.is_none() && is_unguided && spin.length() <= alpha {
             // Comes to rest, so that it can coast.
             true => Vec3::default(),
             false => spin,
@@ -329,7 +367,7 @@ impl Ship {
         // A route waits while a player flies it.
         let is_idle = match self.manual {
             Some(manual) => manual.is_idle(),
-            None => self.route.is_none(),
+            None => is_unguided,
         };
         if is_idle && attitude.spin == [0; 3] && used == 0 && !self.rings_push(after) {
             self.coast(frame, body.state(), attitude.quat(), after, bodies);
@@ -355,6 +393,32 @@ impl Ship {
         bodies: &Bodies,
     ) -> Option<(Vec3, bool)> {
         let route = self.route.as_mut()?;
+        if let Phase::Orbit {
+            burns, burn, aim, ..
+        } = &mut route.phase
+        {
+            while usize::from(*burn) + 1 < burns.len() && burns[usize::from(*burn)].arrive <= now {
+                *burn += 1;
+                *aim = None;
+            }
+            let Burn {
+                start, arrive, to, ..
+            } = burns[usize::from(*burn)];
+            if now < start || now >= arrive {
+                return None;
+            }
+            let target = match aim {
+                Some(aim) if aim.frame == frame => aim.target,
+                _ => {
+                    let target = to.state(bodies, arrive, frame);
+                    *aim = Some(Aim { frame, target });
+                    target
+                }
+            };
+            let guided = guidance(state, target, arrive - now);
+            let braking = guided.dot(target.pos - state.pos).is_negative();
+            return Some((guided, braking));
+        }
         let Phase::Flying { legs, leg, aim } = &mut route.phase else {
             return None;
         };
@@ -379,6 +443,7 @@ impl Ship {
 }
 
 use super::Leg;
+use super::insertion::Burn;
 
 enum Throttle {
     Fixed(Real),

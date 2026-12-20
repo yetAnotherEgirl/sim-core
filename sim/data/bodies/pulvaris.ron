@@ -4,4 +4,21 @@
     pull: SurfaceGravity(1962),
     orbit: Some((around: "solum", radius_km: 2560)),
     day: Locked,
+    terrain: Some((
+        seed: 2,
+        rules: Pulvaris,
+        relief: [
+            Hills(wavelength_m: 120000, octaves: 6, height_m: 400),
+            // From 40 km across down to about a kilometre.
+            Craters(size_m: 40000, layers: 6, coverage_permille: 600, depth_permille: 120),
+        ],
+        deposits: Some((
+            ores: [("iron_ore", 1), ("copper_ore", 1)],
+            spacing_m: 150,
+            coverage_permille: 500,
+            fixed: [(at: (-174000000, 0, 0), radius_m: 40, ore: "iron_ore")],
+        )),
+        // The middle of the side facing solum, where the first pad goes.
+        flat_spots: [(at: (-174000000, 0, 0), radius_m: 2000, height_m: 0)],
+    )),
 )

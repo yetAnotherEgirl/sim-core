@@ -192,14 +192,12 @@ fn a_typical_ship_cruises_at_a_third_of_g() {
         };
         // In thousandths of g: from mm/tick² to mm/s², over 9810 mm/s².
         let milli_g = |a: sim::Real| (a * sim::Real::from_int(3_600_000)).to_int() / 9_810;
-        let (cruise, peak) = (milli_g(plan.summary.cruise), milli_g(plan.summary.peak));
-        println!(
-            "cruise {cruise} mg, peak push {peak} mg, {:?}",
-            plan.summary
-        );
+        let summary = plan.summary();
+        let (cruise, peak) = (milli_g(summary.cruise), milli_g(summary.peak));
+        println!("cruise {cruise} mg, peak push {peak} mg, {:?}", summary);
         // Leg times are chosen so that guidance never asks for more than the cruise.
         assert!((270..=334).contains(&cruise), "{cruise}");
-        assert!(peak < 1800 && plan.summary.flip.is_some());
+        assert!(peak < 1800 && summary.flip.is_some());
         seen += 1;
         world.pass_to(plan.end);
     }
@@ -420,4 +418,550 @@ fn ships_are_built_on_pads_only() {
         Err(NoSuchShip)
     );
     assert!(!world.contains(hold));
+}
+
+/// What a ship in flight costs at a high warp, as `World::take_profile` counts it: the
+/// whole flight is run once, as it leaves, and after that bringing the ship along for a
+/// frame runs it from the last checkpoint, never more than a checkpoint's worth of ticks
+/// however far behind it is. The profile changes nothing.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn a_flight_costs_one_plan_and_then_little() {
+    use sim::ships::plan::EVERY;
+    let mut world = world();
+    let mut stepped = world.clone();
+    // Ten minutes docked first, then it leaves.
+    world.pass_to(3);
+    let leaves = world.ships_unsettled().next_due().unwrap();
+    assert!(leaves > 10 * MINUTE);
+    world.pass_to(leaves + 1);
+    world.ship(SHIP);
+    let leaving = world.take_profile();
+    assert_eq!(leaving.plans_made, 1, "{leaving:?}");
+    assert!(leaving.plan_ticks > 30 * MINUTE, "{leaving:?}");
+
+    // Frames at 1000x, each 1000 ticks on.
+    for _ in 0..100 {
+        world.pass_to(world.tick() + 1000);
+        world.ship(SHIP);
+        let frame = world.take_profile();
+        assert_eq!(frame.plans_made, 0, "{frame:?}");
+        assert!(frame.ship_ticks < EVERY, "{frame:?}");
+        assert!(frame.checkpoints_restored <= 1, "{frame:?}");
+    }
+    while stepped.tick() < world.tick() {
+        stepped.step();
+    }
+    world.settle();
+    assert_eq!(world.state_hash(), stepped.state_hash());
+}
+
+/// A ship flown by hand is run ahead on the workers too, a stretch at a time, each
+/// started before the last is passed: passing time as the game does, it is drawn from
+/// its plans and never run on the spot for long, and it ends where stepping puts it.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn a_ship_flown_by_hand_is_planned_ahead() {
+    use sim::ships::plan::EVERY;
+    let script = |world: &mut World, lazy: bool| {
+        let go = |world: &mut World, tick: Tick| match lazy {
+            true => world.pass_to(tick),
+            false => {
+                while world.tick() < tick {
+                    world.step()
+                }
+            }
+        };
+        go(world, 5 * MINUTE);
+        steer(world, Command::TakeControl { ship: SHIP });
+        go(world, 5 * MINUTE + 1);
+        let up = Command::Steer {
+            ship: SHIP,
+            throttle: 900,
+            turn: [0; 3],
+        };
+        steer(world, up);
+        go(world, 5 * MINUTE + 2);
+    };
+    let mut stepped = world();
+    let mut world = world();
+    script(&mut stepped, false);
+    script(&mut world, true);
+    world.take_profile();
+    let end = world.tick() + 30 * MINUTE;
+    let (mut frames, mut slow, mut plans) = (0, 0, 0);
+    while world.tick() < end {
+        let goal = (world.tick() + 1000).min(end);
+        while world.tick() < goal {
+            let ready = world.plans_ready_until().unwrap_or(goal);
+            let next = (world.tick() + 60).min(goal).min(ready);
+            if next <= world.tick() {
+                break;
+            }
+            world.pass_to(next);
+        }
+        world.ship_pose(SHIP).unwrap();
+        let frame = world.take_profile();
+        assert_eq!(frame.plan_waits, 0, "{frame:?}");
+        plans += frame.plans_made;
+        if frame.ship_ticks >= EVERY {
+            slow += 1;
+        }
+        frames += 1;
+    }
+    assert!(frames > 100, "{frames}");
+    // Half an hour is several stretches.
+    assert!(plans >= 4, "{plans} plans");
+    assert!(
+        slow <= 1,
+        "{slow} of {frames} frames ran the ship on the spot"
+    );
+    // Straight up, it reaches pulvaris in under ten minutes, and with the throttle
+    // still open it keeps lifting off its ground and coming down again.
+    let ship = world.ship(SHIP).unwrap();
+    assert!(
+        matches!(ship.motion, Motion::Flying { .. } | Motion::Landed { .. }),
+        "{:?}",
+        ship.motion
+    );
+    while stepped.tick() < world.tick() {
+        stepped.step();
+    }
+    world.settle();
+    assert_eq!(world.state_hash(), stepped.state_hash());
+}
+
+/// Ships are drawn from the poses that their flight plans keep, without being run: at a
+/// pose kept, exactly where the ship is, and in between, near it. Passing time so as not
+/// to wait for plans changes nothing either.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn ships_are_drawn_from_their_plans() {
+    use sim::ships::plan::{POSE_EVERY, Pose};
+    let mut world = world();
+    let mut stepped = world.clone();
+    world.pass_to(3);
+    let leaves = world.ships_unsettled().next_due().unwrap();
+    let mut drawn = 0;
+    let mut tick = leaves + 1;
+    while tick < leaves + 20 * MINUTE {
+        // As the game does: never further than the plans have got.
+        let ready = world
+            .plans_ready_until()
+            .unwrap_or(tick)
+            .max(world.tick() + 1);
+        world.pass_to(tick.min(ready));
+        let pose = world.ship_pose(SHIP).unwrap();
+        world.take_profile();
+        let now = world.tick();
+        let ship = world.ship(SHIP).unwrap().clone();
+        let exact = Pose::of(&ship, world.data().bodies(), now);
+        if (now - leaves).is_multiple_of(POSE_EVERY) {
+            assert_eq!(pose, exact, "at {now}");
+        } else {
+            let off = (pose.at - exact.at).length().to_int();
+            // Well under a metre, at hundreds of metres a tick.
+            assert!(off < 1000, "{off} mm off at {now}");
+        }
+        drawn += 1;
+        tick = now + 997;
+    }
+    assert!(drawn > 50);
+    while stepped.tick() < world.tick() {
+        stepped.step();
+    }
+    world.settle();
+    assert_eq!(world.state_hash(), stepped.state_hash());
+}
+
+// ---- Flying into orbits (milestone 7.1)
+
+use sim::orbits::orbit::{Conic, Orbit};
+use sim::ships::insertion::{OrbitTarget, Plane};
+
+/// A hauler on a pad on the planet, one on a pad on the moon, and nothing else.
+fn two_haulers() -> World {
+    let mut world = World::with_data(Arc::new(GameData::built_in()));
+    let pad = |body, x: i64| Command::BuildOnGround {
+        kind: BuildingKind::DockingPad,
+        body,
+        at: Pos::new(x, 0, 0),
+        heading: Angle::ZERO,
+    };
+    let hauler = |pad| Command::BuildShip {
+        pad: EntityId(pad),
+        design: Design::hauler(),
+    };
+    let commands = [
+        (0, pad(SOLUM, 640_000_000)),
+        (0, pad(PULVARIS, -174_000_000)),
+        (1, hauler(0)),
+        (1, hauler(1)),
+    ];
+    for (seq, (tick, cmd)) in commands.into_iter().enumerate() {
+        world
+            .queue(Stamped {
+                tick,
+                player: PlayerId(0),
+                seq: seq as u32,
+                cmd,
+            })
+            .unwrap();
+    }
+    world
+}
+
+fn order(world: &mut World, tick: Tick, seq: u32, cmd: Command) {
+    let stamped = Stamped {
+        tick,
+        player: PlayerId(2),
+        seq,
+        cmd,
+    };
+    world.queue(stamped).unwrap();
+}
+
+fn into_orbit(ship: ShipId, body: BodyId, km: i64, plane: Plane) -> Command {
+    Command::SetOrbit {
+        ship,
+        target: OrbitTarget {
+            body,
+            altitude: sim::Mm(km * 1_000_000),
+            plane,
+        },
+        cruise: 3270,
+    }
+}
+
+/// The orbit a ship coasts in, around which body.
+fn coasting_orbit(world: &mut World, ship: ShipId) -> Option<(BodyId, Orbit)> {
+    match world.ship(ship)?.motion {
+        Motion::Coasting {
+            frame,
+            conic: Conic::Closed(orbit),
+            ..
+        } => Some((frame, orbit)),
+        _ => None,
+    }
+}
+
+/// Runs a world to `end` stepping every tick, or passing time lazily in uneven
+/// stretches, rebuilding the ships from their flight plans on the way.
+fn run(world: &mut World, end: Tick, lazy: bool) {
+    const SAMPLE: Tick = 25_013;
+    while world.tick() < end {
+        let next = (world.tick() + SAMPLE).min(end);
+        if !lazy {
+            while world.tick() < next {
+                world.step();
+            }
+            continue;
+        }
+        world.pass_to(next);
+        for ship in world.ship_ids().collect::<Vec<_>>() {
+            let expected = world.ship(ship).unwrap().clone();
+            if let Some(plan) = world.flight_plan(ship)
+                && let Some(rebuilt) =
+                    plan.at(next, world.data().bodies(), world.data().ships().unwrap())
+            {
+                assert_eq!(rebuilt, expected, "ship {ship:?} rebuilt at {next}");
+            }
+        }
+    }
+    world.settle();
+}
+
+fn degrees(angle: Angle) -> i64 {
+    (angle.to_turns() * sim::Real::from_int(360)).to_int()
+}
+
+/// Ordered into equatorial and polar orbits around the planet and its moon, from pads
+/// on either, ships end in closed orbits of the height and tilt asked for; their
+/// flight plans rebuilt anywhere equal stepping, and so does the end.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn ships_fly_into_orbits() {
+    for (ship, body, km, plane) in [
+        (ShipId(0), SOLUM, 100, Plane::Equatorial),
+        (ShipId(0), SOLUM, 300, Plane::Polar),
+        (ShipId(0), PULVARIS, 30, Plane::Polar),
+        (ShipId(0), PULVARIS, 60, Plane::Equatorial),
+        (ShipId(1), PULVARIS, 30, Plane::Equatorial),
+        (ShipId(1), PULVARIS, 40, Plane::Polar),
+        (ShipId(1), SOLUM, 200, Plane::Polar),
+        (ShipId(1), SOLUM, 150, Plane::Equatorial),
+    ] {
+        let case = format!("ship {} to {body:?} at {km} km, {plane:?}", ship.0);
+        let mut worlds = [two_haulers(), two_haulers()];
+        for world in &mut worlds {
+            order(world, 10, 0, into_orbit(ship, body, km, plane));
+        }
+        let [stepped, lazy] = &mut worlds;
+        run(stepped, 12 * HOUR, false);
+        run(lazy, 12 * HOUR, true);
+        assert_eq!(lazy.state_hash(), stepped.state_hash(), "{case}");
+        let notices = lazy.take_notices();
+        assert_eq!(notices, stepped.take_notices(), "{case}");
+        assert!(
+            notices.iter().any(|n| n.about == About::ShipInOrbit(ship)),
+            "{case}: {notices:?}"
+        );
+        let (frame, orbit) = coasting_orbit(lazy, ship).expect("coasting");
+        assert_eq!(frame, body, "{case}");
+        let radius = lazy.data().bodies().get(body).unwrap().radius.0;
+        // In metres.
+        let altitude = (orbit.radius().to_int() - radius) / 1000;
+        let e = orbit.eccentricity();
+        let tilt = degrees(orbit.inclination());
+        println!("{case}: {altitude} m, e {e:?}, {tilt} degrees");
+        let wanted = km * 1000;
+        assert!(
+            (altitude - wanted).abs() < wanted / 50,
+            "{case}: {altitude}"
+        );
+        assert!(e < sim::Real::from_ratio(1, 100), "{case}: {e:?}");
+        let wanted = match plane {
+            Plane::Equatorial => 0,
+            Plane::Polar => 90,
+        };
+        assert!((tilt - wanted).abs() <= 1, "{case}: {tilt}");
+        assert!(lazy.ship(ship).unwrap().route.is_none());
+    }
+}
+
+/// What the planner shows is what the order does: the same burns, and one coast on
+/// rails between them.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn the_plan_shown_is_the_plan_flown() {
+    let mut world = two_haulers();
+    world.jump_to(10);
+    let target = OrbitTarget {
+        body: PULVARIS,
+        altitude: sim::Mm(30_000_000),
+        plane: Plane::Polar,
+    };
+    let shown = world.plan_orbit(SHIP, target, 3270).unwrap();
+    let kinds: Vec<_> = shown.burns.iter().map(|b| b.kind).collect();
+    use sim::ships::insertion::BurnKind::*;
+    assert_eq!(kinds, [Ascent, Transfer, Capture, PlaneChange, Circularise]);
+    let used = shown.propellant.to_int();
+    assert!(used > 0 && (used as u64) < shown.aboard, "{used}");
+    let path = sim::ships::insertion::path(world.data().bodies(), &shown.flight);
+    assert!(path.iter().any(|p| p.frame == SOLUM) && path.iter().any(|p| p.frame == PULVARIS));
+    order(
+        &mut world,
+        10,
+        0,
+        into_orbit(SHIP, PULVARIS, 30, Plane::Polar),
+    );
+    world.step();
+    assert_eq!(
+        world.ship(SHIP).unwrap().burns(),
+        shown.flight.burns.as_slice()
+    );
+    // Ahead, the way is known from the plan, then from the orbit it ends in.
+    let end = shown.flight.burns.last().unwrap().arrive;
+    let plan = world.flight_plan(SHIP).unwrap();
+    plan.summary();
+    let ahead = world.ship_ahead(SHIP, end + HOUR).unwrap();
+    assert_eq!(ahead.0, PULVARIS);
+    // Close approaches: into the moon's sphere, and down to the height asked for.
+    let found = world.intercepts(SHIP, end + HOUR - world.tick());
+    let into = found
+        .crossings
+        .iter()
+        .find(|c| c.to == PULVARIS)
+        .expect("crosses");
+    let coast = shown
+        .flight
+        .coasts
+        .iter()
+        .find(|c| c.frame == PULVARIS)
+        .unwrap();
+    assert!(into.tick.abs_diff(coast.from) < 100, "{into:?} {coast:?}");
+    let moon = found
+        .approaches
+        .iter()
+        .find(|a| a.with == sim::ships::track::Near::Body(PULVARIS))
+        .unwrap();
+    let km = moon.distance.to_int() / 1_000_000;
+    assert!((25..=35).contains(&km), "{km} km");
+    // The other hauler, on the moon, is passed close by too.
+    let other = found
+        .approaches
+        .iter()
+        .find(|a| a.with == sim::ships::track::Near::Ship(ShipId(1)));
+    assert!(other.is_some(), "{found:?}");
+}
+
+/// In orbit around the moon, the hauler is sent back to its pad on the planet with a
+/// route, and docks there. Saved half way to the moon, warped or looked at, nothing
+/// changes.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn from_orbit_back_to_a_pad() {
+    let script = |world: &mut World| {
+        order(
+            world,
+            10,
+            0,
+            into_orbit(SHIP, PULVARIS, 50, Plane::Equatorial),
+        );
+        let back = Command::SetRoute {
+            ship: SHIP,
+            stops: vec![Stop {
+                pad: EntityId(0),
+                cargo: Cargo::Unload,
+                dwell: MINUTE,
+            }],
+            cruise: 3270,
+        };
+        order(world, 8 * HOUR, 1, back);
+    };
+    let mut stepped = two_haulers();
+    script(&mut stepped);
+    run(&mut stepped, 14 * HOUR, false);
+    let notices = stepped.take_notices();
+    let docked = notices
+        .iter()
+        .position(|n| n.about == About::ShipDocked(SHIP));
+    let in_orbit = notices
+        .iter()
+        .position(|n| n.about == About::ShipInOrbit(SHIP));
+    assert!(in_orbit.is_some() && docked > in_orbit, "{notices:?}");
+
+    let mut lazy = two_haulers();
+    script(&mut lazy);
+    run(&mut lazy, 14 * HOUR, true);
+    assert_eq!(lazy.state_hash(), stepped.state_hash());
+
+    // Saved while coasting to the moon.
+    let mut saved = two_haulers();
+    script(&mut saved);
+    saved.jump_to(HOUR + 7);
+    let bytes = postcard::to_stdvec(saved.state()).unwrap();
+    let state = postcard::from_bytes(&bytes).unwrap();
+    let mut loaded = World::from_state(Arc::new(GameData::built_in()), state).unwrap();
+    loaded.jump_to(14 * HOUR);
+    assert_eq!(loaded.state_hash(), stepped.state_hash());
+
+    for (speed, looks) in [(1000, true), (30_000, false), (7_777, true)] {
+        let mut warped = two_haulers();
+        script(&mut warped);
+        while warped.tick() < 14 * HOUR {
+            warped.pass_to((warped.tick() + speed).min(14 * HOUR));
+            if looks {
+                warped.ship_pose(SHIP);
+                warped.intercepts(SHIP, HOUR);
+                warped.ship(ShipId(1));
+            }
+        }
+        warped.settle();
+        assert_eq!(warped.state_hash(), stepped.state_hash(), "{speed}");
+    }
+}
+
+/// A ship on its way to the moon, still low over the planet, is ordered into orbit
+/// around the planet instead: it climbs on from where it is.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn into_orbit_from_a_flight() {
+    let script = |world: &mut World| {
+        let route = Command::SetRoute {
+            ship: SHIP,
+            stops: vec![Stop {
+                pad: EntityId(1),
+                cargo: Cargo::Unload,
+                dwell: MINUTE,
+            }],
+            cruise: 3270,
+        };
+        order(world, 10, 0, route);
+        order(
+            world,
+            10 + MINUTE,
+            1,
+            into_orbit(SHIP, SOLUM, 200, Plane::Polar),
+        );
+    };
+    let mut stepped = two_haulers();
+    script(&mut stepped);
+    let mut lazy = two_haulers();
+    script(&mut lazy);
+    run(&mut stepped, 4 * HOUR, false);
+    run(&mut lazy, 4 * HOUR, true);
+    assert_eq!(lazy.state_hash(), stepped.state_hash());
+    let notices = stepped.take_notices();
+    assert!(
+        notices.iter().any(|n| n.about == About::ShipInOrbit(SHIP)),
+        "{notices:?}"
+    );
+    let (frame, orbit) = coasting_orbit(&mut stepped, SHIP).expect("coasting");
+    assert_eq!(frame, SOLUM);
+    assert_eq!(degrees(orbit.inclination()), 90);
+}
+
+/// Orders that can't be flown are rejected, and change nothing.
+#[test]
+fn impossible_orbits_are_rejected() {
+    use sim::Rejection::*;
+    let mut world = two_haulers();
+    world.jump_to(2);
+    let mut accepted = Vec::new();
+    let mut send = |cmd: Command| -> Result<Option<EntityId>, sim::Rejection> {
+        let tick = world.tick();
+        order(&mut world, tick, 0, cmd.clone());
+        world.step();
+        let result = world.take_outcomes().pop().unwrap().result;
+        if result.is_ok() {
+            accepted.push((tick, cmd));
+        }
+        result
+    };
+    let fornax = BodyId(0);
+    let slow = Command::SetOrbit {
+        ship: SHIP,
+        target: OrbitTarget {
+            body: SOLUM,
+            altitude: sim::Mm(100_000_000),
+            plane: Plane::Polar,
+        },
+        cruise: 0,
+    };
+    let pure = Command::SetDriveMode {
+        ship: SHIP,
+        mode: sim::DriveMode::Pure,
+    };
+    let cases = [
+        (into_orbit(SHIP, SOLUM, 1, Plane::Equatorial), Err(BadOrbit)),
+        (
+            into_orbit(SHIP, SOLUM, 4000, Plane::Equatorial),
+            Err(BadOrbit),
+        ),
+        (into_orbit(SHIP, fornax, 1000, Plane::Polar), Err(BadOrbit)),
+        (
+            into_orbit(SHIP, BodyId(99), 100, Plane::Polar),
+            Err(NoSuchBody),
+        ),
+        (
+            into_orbit(ShipId(7), SOLUM, 100, Plane::Polar),
+            Err(NoSuchShip),
+        ),
+        (slow, Err(BadRoute)),
+        (pure, Ok(None)),
+        // The pure torch is too weak to lift off the planet.
+        (into_orbit(SHIP, SOLUM, 100, Plane::Polar), Err(OutOfReach)),
+    ];
+    for (cmd, result) in cases {
+        assert_eq!(send(cmd.clone()), result, "{cmd:?}");
+    }
+    let mut reference = two_haulers();
+    for (tick, cmd) in accepted {
+        order(&mut reference, tick, 0, cmd);
+    }
+    while reference.tick() < world.tick() {
+        reference.step();
+    }
+    assert_eq!(reference.state_hash(), world.state_hash());
 }

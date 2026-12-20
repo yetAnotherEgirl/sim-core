@@ -431,9 +431,7 @@ impl Specs {
     /// About the axis of the drive through the centre of mass, in kg m². What a ring
     /// spinning up turns the ship against.
     pub fn axial_inertia(&self, propellant: u64, cargo: u64, data: &ShipData) -> Real {
-        let all = self.moments(propellant, cargo, data);
-        let c = all.first * (Real::ONE / all.mass);
-        all.second.x + all.second.z + self.own - all.mass * (c.x.squared() + c.z.squared())
+        self.inertias(propellant, cargo, data).1
     }
 
     fn cargo_kg(cargo: u64, data: &ShipData) -> Real {
@@ -464,12 +462,20 @@ impl Specs {
     /// About the centre of mass, the larger of the two across the axis of the drive, in
     /// kg m². What limits how fast the ship can turn.
     pub fn turning_inertia(&self, propellant: u64, cargo: u64, data: &ShipData) -> Real {
+        self.inertias(propellant, cargo, data).0
+    }
+
+    /// [`turning_inertia`](Self::turning_inertia) and
+    /// [`axial_inertia`](Self::axial_inertia) together, for the price of one: each tick of
+    /// flight needs both.
+    pub fn inertias(&self, propellant: u64, cargo: u64, data: &ShipData) -> (Real, Real) {
         let all = self.moments(propellant, cargo, data);
         let c = all.first * (Real::ONE / all.mass);
         let Vec3 { x, y, z } = all.second;
         let across_x = y + z + self.own - all.mass * (c.y.squared() + c.z.squared());
         let across_z = x + y + self.own - all.mass * (c.x.squared() + c.y.squared());
-        across_x.max(across_z)
+        let axial = x + z + self.own - all.mass * (c.x.squared() + c.z.squared());
+        (across_x.max(across_z), axial)
     }
 
     /// The exhaust speed of a mode, in m/s.

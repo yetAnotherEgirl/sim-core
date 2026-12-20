@@ -8,28 +8,39 @@ pub mod hash;
 pub mod layout;
 pub mod links;
 pub mod notice;
+pub mod profile;
 
-use crate::data::{BeltTierId, GameData, ItemId, RecipeId};
+use crate::data::{BeltTierId, BuildingKind, GameData, ItemId, RecipeId};
 use crate::jump::{Ctx, Schedule};
 use crate::maths_types::fx::Mm;
 use crate::maths_types::real::Vec3;
 use crate::maths_types::rotation::Quat;
 use crate::maths_types::time::Tick;
-use crate::objects::{Belt, Entity, EntityId, Flow, InPort, OutPort, Side};
+use crate::objects::{Belt, Choice, Entity, EntityId, Flow, InPort, OutPort, Side};
+use crate::orbits::bodies::BodyId;
 use crate::orbits::watch::{Watch, WatchId, Watched};
 use crate::physics::{Bubble, ThingId, Things};
-use crate::ships::plan::FlightPlan;
-use crate::ships::{Phase, Ship, ShipId, Ships};
+use crate::ships::insertion::{self, OrbitTarget, PathPoint, Target};
+use crate::ships::orders::PlannedOrbit;
+use crate::ships::plan::{EVERY, FlightPlan, Pose};
+use crate::ships::route::Departures;
+use crate::ships::track::{self, Intercepts};
+use crate::ships::{Motion, Phase, Ship, ShipId, Ships};
 use crate::world::command::{Command, Outcome, PlayerId, Rejection, Stamped};
 use crate::world::entities::Entities;
 use crate::world::hash::stable_hash;
 use crate::world::layout::{Layout, Placement};
 use crate::world::links::Links;
 use crate::world::notice::{About, Notice};
+use crate::world::profile::{Profile, Span, Timer};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+/// How far ahead the flight of a ship flown by hand (or turned by its rings) is run on
+/// the workers, in ticks, at a time.
+const AHEAD: Tick = 64 * EVERY;
 
 /// Running totals for one item. `produced - consumed - discarded` is always
 /// the number of items in the world.
@@ -97,6 +108,15 @@ pub struct World {
     ship_clocks: BTreeMap<ShipId, Tick>,
     /// Flights run in advance, to rebuild any tick of from. Never affect a result.
     plans: BTreeMap<ShipId, Arc<FlightPlan>>,
+    /// The plans that will follow those in `plans` that end at a horizon, started
+    /// before they are needed. A cache, like `plans`.
+    ahead: BTreeMap<ShipId, Arc<FlightPlan>>,
+    /// Departures being looked for in advance. Never affect a result.
+    departures: Departures,
+    /// What the work went on since it was last taken. Never affects a result.
+    profile: Profile,
+    /// `work` when the profile was last taken.
+    work_taken: u64,
 }
 
 /// How an island is simulated. Never affects the result.
@@ -167,6 +187,10 @@ impl World {
             ticked: BTreeSet::new(),
             ship_clocks: BTreeMap::new(),
             plans: BTreeMap::new(),
+            ahead: BTreeMap::new(),
+            departures: Departures::default(),
+            profile: Profile::default(),
+            work_taken: 0,
         }
     }
 
@@ -215,10 +239,15 @@ impl World {
         self.state().entities.iter()
     }
 
-    /// What a machine is set to make, however far behind it is: only commands change it.
+    /// What a machine was set to make by `SetRecipe`, however far behind it is:
+    /// only commands change it. A recipe a machine picked itself is not given
+    /// here, as it changes with time: [`observe`](Self::observe) the machine.
     pub fn recipe(&self, id: EntityId) -> Option<RecipeId> {
         match self.state.entities.get(id)? {
-            Entity::Machine(machine) => machine.recipe,
+            Entity::Machine(machine) => match machine.recipe {
+                Choice::Set(id) => Some(id),
+                Choice::None | Choice::Picked(_) => None,
+            },
             _ => None,
         }
     }
@@ -328,6 +357,7 @@ impl World {
     /// Runs one tick by visiting every entity: the reference for what the
     /// right result is.
     pub fn step(&mut self) {
+        let timer = Timer::start();
         self.settle();
         let now = self.state.tick;
         self.schedule = None;
@@ -339,6 +369,7 @@ impl World {
         self.update_entities(now);
         self.transfer_items(now);
         self.state.tick += 1;
+        self.profile.add(Span::Step, timer);
     }
 
     /// Does exactly what calling [`step`](Self::step) until `tick` would, but
@@ -354,11 +385,14 @@ impl World {
     /// the world stays behind until it is observed, changed or settled. When or how
     /// often that is makes no difference to the result.
     pub fn pass_to(&mut self, tick: Tick) {
+        let whole = Timer::start();
         while self.state.tick < tick {
             let now = self.state.tick;
             let mut touched = self.apply_commands(now);
             self.pass_watches(now);
+            let timer = Timer::start();
             touched.extend(self.ship_events(now));
+            self.profile.add(Span::ShipEvents, timer);
             let next_command = self.state.queue.keys().next().map(|key| key.0);
             let next_watch = self.state.watches.values().filter_map(|w| w.next).min();
             let next_ship = self.state.ships.next_due().filter(|&due| due > now);
@@ -367,14 +401,32 @@ impl World {
                 .flatten()
                 .min();
             let stop = stop.map_or(tick, |stop| stop.min(tick));
+            if stop < tick {
+                let profile = &mut self.profile;
+                for (next, count) in [
+                    (next_command, &mut profile.stops_command),
+                    (next_watch, &mut profile.stops_watch),
+                    (next_ship, &mut profile.stops_ship),
+                ] {
+                    if next == Some(stop) {
+                        *count += 1;
+                    }
+                }
+            }
             // Physics near the player runs every tick, until it rests.
+            let timer = Timer::start();
             for t in now..stop {
                 if self.state.things.is_resting() {
                     break;
                 }
                 self.move_things_lazily(t);
             }
+            self.profile.add(Span::Physics, timer);
 
+            let timer = Timer::start();
+            if self.schedule.is_none() {
+                self.profile.schedules_made += 1;
+            }
             let ticked = &self.ticked;
             let (schedule, links, mut ctx) = parts!(self);
             match schedule {
@@ -386,17 +438,20 @@ impl World {
                 none => none.insert(Schedule::new(now, links, &mut ctx, ticked.clone())),
             }
             .pass(stop, links, &mut ctx);
+            self.profile.add(Span::Islands, timer);
             for id in self.state.ships.ids() {
                 self.ship_clocks.entry(id).or_insert(now);
             }
             self.state.tick = stop;
             self.behind = true;
         }
+        self.profile.add(Span::PassTo, whole);
     }
 
     /// Brings the whole world to the current tick.
     pub fn settle(&mut self) {
         if std::mem::take(&mut self.behind) {
+            let timer = Timer::start();
             let now = self.state.tick;
             let behind: Vec<ShipId> = self.ship_clocks.keys().copied().collect();
             for id in behind {
@@ -405,6 +460,7 @@ impl World {
             let (schedule, _, mut ctx) = parts!(self);
             let schedule = schedule.as_mut().expect("made by pass_to");
             schedule.settle(now, &mut ctx);
+            self.profile.add(Span::Settle, timer);
         }
     }
 
@@ -416,9 +472,12 @@ impl World {
             return self.state.entities.get(id).map(Cow::Borrowed);
         }
         let now = self.state.tick;
+        let timer = Timer::start();
         let (schedule, _, ctx) = parts!(self);
         let schedule = schedule.as_mut().expect("made by pass_to");
-        Some(schedule.observe(id, now, ctx))
+        let entity = schedule.observe(id, now, ctx);
+        self.profile.add(Span::Observe, timer);
+        Some(entity)
     }
 
     /// Does some of what [`observe`](Self::observe) would have to do for these
@@ -429,9 +488,20 @@ impl World {
             return true;
         }
         let now = self.state.tick;
+        let timer = Timer::start();
         let (schedule, _, mut ctx) = parts!(self);
         let schedule = schedule.as_mut().expect("made by pass_to");
-        schedule.catch_up(ids, now, work, &mut ctx) > 0
+        let is_done = schedule.catch_up(ids, now, work, &mut ctx) > 0;
+        self.profile.add(Span::CatchUp, timer);
+        is_done
+    }
+
+    /// What the work went on since this was last called. Never affects a result.
+    pub fn take_profile(&mut self) -> Profile {
+        let mut profile = std::mem::take(&mut self.profile);
+        profile.entity_updates = self.work - self.work_taken;
+        self.work_taken = self.work;
+        profile
     }
 
     /// How many times an entity was updated so far, other than by
@@ -490,8 +560,233 @@ impl World {
         &self.state.ships
     }
 
-    /// The flight that a ship on a route is on, run in full from now if it hasn't been
-    /// yet.
+    /// Where a ship is at the current tick, to draw it. A ship on a flight is taken from
+    /// its plan, which costs next to nothing but may be only near where it is (see
+    /// [`FlightPlan::pose`]); others are brought along. Never use it for a result.
+    pub fn ship_pose(&mut self, id: ShipId) -> Option<Pose> {
+        let now = self.state.tick;
+        if self.ship_clocks.contains_key(&id)
+            && let Some(pose) = self.plans.get(&id).and_then(|plan| plan.pose(now))
+        {
+            self.profile.poses += 1;
+            return Some(pose);
+        }
+        self.bring_ship(id, now);
+        let ship = self.state.ships.get(id)?;
+        Some(Pose::of(ship, self.data.bodies(), now))
+    }
+
+    /// The origin and axes of a ring's bubble, to draw it: as
+    /// [`bubble_place`](Self::bubble_place), from [`ship_pose`](Self::ship_pose).
+    pub fn ring_pose(&mut self, ship: ShipId, ring: u8) -> Option<(Vec3, Quat)> {
+        let pose = self.ship_pose(ship)?;
+        let now = self.state.tick;
+        let data = Arc::clone(&self.data);
+        let ship = self.state.ships.get(ship)?;
+        // Spins only change by commands, so a ship that is behind has them right.
+        ship.ring_place(usize::from(ring), pose.at, pose.turn, now, data.ships()?)
+    }
+
+    /// How far time can be passed without waiting for flight plans being run: the least
+    /// tick that one of them has got to. `None` if none is being run.
+    ///
+    /// A plan that ends only as it has to end somewhere, as for a ship flown by hand, is
+    /// followed by the next one as soon as it is done, so time can go on past it.
+    pub fn plans_ready_until(&mut self) -> Option<Tick> {
+        self.plan_ahead();
+        // One that failed is no reason to wait: the ship is run here instead.
+        let ready = |plan: &FlightPlan| match plan.is_done() || plan.has_failed() {
+            true => (plan.horizon && !plan.has_failed()).then_some(plan.end),
+            false => Some(plan.reached()),
+        };
+        let plans = self
+            .plans
+            .iter()
+            .map(|(id, plan)| match self.ahead.get(id) {
+                Some(next) if plan.is_done() => ready(next),
+                _ => ready(plan),
+            });
+        plans.flatten().min()
+    }
+
+    /// Plans a flight into orbit for a ship from where it is now, as
+    /// [`Command::SetOrbit`] would, and what it is expected to take: for players to see
+    /// before they order it. Changes nothing but brings the ship along.
+    pub fn plan_orbit(
+        &mut self,
+        id: ShipId,
+        target: OrbitTarget,
+        cruise: u32,
+    ) -> Result<PlannedOrbit, Rejection> {
+        self.bring_ship(id, self.state.tick);
+        self.state.plan_orbit(id, target, cruise, &self.data)
+    }
+
+    /// Where a ship is expected to be at `tick`, from now on, relative to the body whose
+    /// pull counts there: from its flight plan as far as that has been run, then from the
+    /// orbits it coasts in or burns into, or where it stands. `None` where that isn't
+    /// known yet. Costs little and brings nothing along; only for showing. To look at
+    /// many ticks, [`ship_legs`](Self::ship_legs) once and `ship_ahead_on` is cheaper.
+    pub fn ship_ahead(&self, id: ShipId, tick: Tick) -> Option<(BodyId, Vec3)> {
+        self.ship_ahead_on(id, tick, &self.ship_legs(id, tick))
+    }
+
+    /// The same, with the ship's legs worked out before.
+    pub fn ship_ahead_on(
+        &self,
+        id: ShipId,
+        tick: Tick,
+        legs: &[track::Leg],
+    ) -> Option<(BodyId, Vec3)> {
+        let bodies = self.data.bodies();
+        for plan in [self.plans.get(&id), self.ahead.get(&id)]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(pose) = plan.pose(tick) {
+                return Some((pose.frame, pose.at - bodies.state(pose.frame, tick).pos));
+            }
+        }
+        if let Some(seen) = track::on_legs(legs, tick) {
+            return Some(seen);
+        }
+        let ship = self.state.ships.get(id)?;
+        let clock = self.ship_clock(id);
+        match ship.motion {
+            Motion::Landed { place, .. } => {
+                let at = bodies.locate(place, tick) - bodies.state(place.body, tick).pos;
+                Some((place.body, at))
+            }
+            _ if tick == clock => Some(ship.state(bodies, tick)).map(|(f, s)| (f, s.pos)),
+            _ => None,
+        }
+    }
+
+    fn ship_clock(&self, id: ShipId) -> Tick {
+        self.ship_clocks
+            .get(&id)
+            .copied()
+            .unwrap_or(self.state.tick)
+    }
+
+    /// The coasting legs of a ship's way up to `until`: on from the conic it coasts on,
+    /// and from each burn into orbit still to come, through spheres of influence. While
+    /// a burn lasts, it is shown on the orbit it burns into.
+    pub fn ship_legs(&self, id: ShipId, until: Tick) -> Vec<track::Leg> {
+        let bodies = self.data.bodies();
+        let mut legs = Vec::new();
+        let Some(ship) = self.state.ships.get(id) else {
+            return legs;
+        };
+        let clock = self.ship_clock(id);
+        let burns = ship.burns();
+        let next_burn = |after: Tick| {
+            burns
+                .iter()
+                .map(|b| b.start)
+                .find(|&s| s > after)
+                .unwrap_or(until)
+                .min(until)
+        };
+        if let Motion::Coasting { frame, conic, .. } = ship.motion
+            && clock < until
+        {
+            track::coast(bodies, (frame, conic), clock, next_burn(clock), &mut legs);
+        }
+        for burn in burns {
+            let Target::Conic { around, conic } = burn.to else {
+                continue;
+            };
+            if burn.arrive <= clock {
+                continue;
+            }
+            let start = burn.start.max(clock);
+            if start >= until {
+                break;
+            }
+            legs.push(track::Leg {
+                frame: around,
+                conic,
+                from: start,
+                to: burn.arrive.min(until),
+            });
+            let next = next_burn(burn.arrive);
+            if burn.arrive < next {
+                track::coast(bodies, (around, conic), burn.arrive, next, &mut legs);
+            }
+        }
+        legs
+    }
+
+    /// `points` + 1 points of a ship's way from `from` to `until`, as far as it is known.
+    pub fn ship_track(&self, id: ShipId, from: Tick, until: Tick, points: u64) -> Vec<PathPoint> {
+        let span = until.saturating_sub(from);
+        let legs = self.ship_legs(id, until);
+        (0..=points.max(1))
+            .map_while(|k| {
+                let tick = from + span * k / points.max(1);
+                let (frame, at) = self.ship_ahead_on(id, tick, &legs)?;
+                Some(PathPoint { tick, frame, at })
+            })
+            .collect()
+    }
+
+    /// Close approaches of a ship's way, from now for `span` ticks or as far as it is
+    /// known, to the bodies of its planet's system and to the ships in it; and where it
+    /// crosses into other spheres of influence.
+    pub fn intercepts(&self, id: ShipId, span: Tick) -> Intercepts {
+        let now = self.state.tick;
+        let bodies = self.data.bodies();
+        let Some(ship) = self.state.ships.get(id) else {
+            return Intercepts::default();
+        };
+        let home = insertion::system(bodies, ship.frame());
+        let near: Vec<BodyId> = bodies
+            .iter()
+            .map(|(b, _)| b)
+            .filter(|&b| home.is_some() && insertion::system(bodies, b) == home)
+            .collect();
+        let others: Vec<ShipId> = self
+            .state
+            .ships
+            .iter()
+            .filter(|(other, s)| *other != id && insertion::system(bodies, s.frame()) == home)
+            .map(|(other, _)| other)
+            .collect();
+        let legs: BTreeMap<ShipId, Vec<track::Leg>> = others
+            .iter()
+            .chain([&id])
+            .map(|&s| (s, self.ship_legs(s, now + span)))
+            .collect();
+        let ahead = |ship: ShipId, tick: Tick| self.ship_ahead_on(ship, tick, &legs[&ship]);
+        track::intercepts(bodies, id, now, now + span, &near, &others, &ahead)
+    }
+
+    /// Throws away a ship's flight plans: something changed what it will do.
+    fn forget_plans(&mut self, id: ShipId) {
+        self.plans.remove(&id);
+        self.ahead.remove(&id);
+    }
+
+    /// Starts the plans that follow those done that end at a horizon.
+    fn plan_ahead(&mut self) {
+        for (&id, plan) in &self.plans {
+            if !plan.horizon || !plan.is_done() || self.ahead.contains_key(&id) {
+                continue;
+            }
+            let (tick, ship) = plan.checkpoint(plan.end).expect("done");
+            if tick == plan.end && ship.runs_every_tick(tick) {
+                let next =
+                    FlightPlan::start(&ship, tick, tick + AHEAD, true, Arc::clone(&self.data));
+                self.ahead.insert(id, next);
+                self.profile.plans_made += 1;
+                self.profile.plan_ticks += AHEAD;
+            }
+        }
+    }
+
+    /// The flight that a ship on a route is on, started from now if it hasn't been yet.
+    /// It may still be being run: its methods say which of them wait for that.
     pub fn flight_plan(&mut self, id: ShipId) -> Option<Arc<FlightPlan>> {
         let now = self.state.tick;
         self.bring_ship(id, now);
@@ -507,26 +802,62 @@ impl World {
         let Some(mut clock) = self.ship_clocks.get(&id).copied() else {
             return;
         };
-        if clock < to && !self.plans.contains_key(&id) {
-            self.make_plan(id, clock);
-        }
+        let timer = Timer::start();
         let data = Arc::clone(&self.data);
         let Some(parts) = data.ships() else {
             return;
         };
         let bodies = data.bodies();
-        let Some(ship) = self.state.ships.get_mut(id) else {
+        if !self.state.ships.contains(id) {
             self.ship_clocks.remove(&id);
             return;
-        };
-        if let Some(plan) = self.plans.get(&id)
-            && let Some((tick, saved)) = plan.checkpoint(to)
-            && tick > clock
-        {
-            *ship = saved.clone();
-            clock = tick;
         }
-        ship.run(clock, to, bodies, parts);
+        while clock < to {
+            if !self.plans.contains_key(&id) {
+                self.make_plan(id, clock);
+            }
+            let Some(plan) = self.plans.get(&id).cloned() else {
+                break;
+            };
+            if plan.has_failed() {
+                break;
+            }
+            let ship = self.state.ships.get_mut(id).expect("there");
+            let target = to.min(plan.end);
+            if target >= plan.start && plan.checkpoint_tick(target) > clock {
+                let waits = Timer::start();
+                if plan.reached() < target {
+                    self.profile.plan_waits += 1;
+                }
+                let (tick, saved) = plan.checkpoint(target).expect("covered");
+                self.profile.add(Span::WaitPlan, waits);
+                *ship = saved;
+                clock = tick;
+                self.profile.checkpoints_restored += 1;
+            }
+            if plan.end >= to {
+                break;
+            }
+            // A plan that ends before `to` with nothing due then, as for a ship flown by
+            // hand: on to its end, and then from there with a new one.
+            let (ran, docking) = ship.run(clock, plan.end, bodies, parts);
+            self.profile.ship_ticks += ran;
+            self.profile.docking_ticks += docking;
+            self.work += plan.end.saturating_sub(clock);
+            clock = clock.max(plan.end);
+            match self.ahead.remove(&id) {
+                Some(next) if next.start == plan.end => self.plans.insert(id, next),
+                _ => self.plans.remove(&id),
+            };
+        }
+        let ship = self.state.ships.get_mut(id).expect("there");
+        let (ran, docking) = ship.run(clock, to, bodies, parts);
+        if ran > 0 {
+            self.profile.ships_brought += 1;
+        }
+        self.profile.ship_ticks += ran;
+        self.profile.docking_ticks += docking;
+        self.profile.add(Span::BringShip, timer);
         self.work += to.saturating_sub(clock);
         if to >= self.state.tick {
             self.ship_clocks.remove(&id);
@@ -535,22 +866,34 @@ impl World {
         }
     }
 
-    /// Runs the flight that a ship on a route is on, from `now` on, if it is.
+    /// Runs the flight that a ship is on, from `now` on, if it has to be run tick by
+    /// tick: to where it is due on its route, or for a ship flown by hand (or turned by
+    /// its rings), for [`AHEAD`] ticks.
     fn make_plan(&mut self, id: ShipId, now: Tick) {
-        let Some(parts) = self.data.ships() else {
+        if self.data.ships().is_none() {
             return;
-        };
+        }
         let Some(ship) = self.state.ships.get(id) else {
             return;
         };
-        let is_flying = ship
-            .route
-            .as_ref()
-            .is_some_and(|r| matches!(r.phase, Phase::Flying { .. } | Phase::Docking { .. }));
-        if let Some(end) = ship.due().filter(|&end| end > now && is_flying) {
-            let plan = FlightPlan::new(ship, now, end, self.data.bodies(), parts);
-            self.plans.insert(id, Arc::new(plan));
-        }
+        let is_flying = ship.route.as_ref().is_some_and(|r| {
+            matches!(
+                r.phase,
+                Phase::Flying { .. } | Phase::Docking { .. } | Phase::Orbit { .. }
+            )
+        });
+        let (end, horizon) = match ship.due() {
+            Some(end) if end > now && is_flying => (end, false),
+            _ if ship.runs_every_tick(now) => (now + AHEAD, true),
+            _ => return,
+        };
+        let timer = Timer::start();
+        let plan = FlightPlan::start(ship, now, end, horizon, Arc::clone(&self.data));
+        self.plans.insert(id, plan);
+        self.ahead.remove(&id);
+        self.profile.plans_made += 1;
+        self.profile.plan_ticks += end - now;
+        self.profile.add(Span::MakePlan, timer);
     }
 
     /// Docks and leaves where ships on routes are due to at `now`. Returns every entity
@@ -571,17 +914,29 @@ impl World {
                 schedule.prepare(now, &targets, &mut ctx);
             }
             let mut changed = Vec::new();
-            self.state
-                .ship_event(id, &self.data, &mut self.notices, &mut changed);
+            let timer = Timer::start();
+            self.state.ship_event(
+                id,
+                &self.data,
+                &self.departures,
+                &mut self.notices,
+                &mut changed,
+            );
+            self.profile.add(Span::ShipRules, timer);
+            // What it will ask when it has docked, looked for now on the workers.
+            if let Some(question) = self.state.departure_after_docking(id) {
+                self.departures.start(question, now, &self.data);
+            }
             debug_assert!(changed.iter().all(|id| targets.contains(id)));
             touched.append(&mut targets);
             touched.append(&mut changed);
-            self.plans.remove(&id);
+            self.forget_plans(id);
             // A flight is run in full as it starts.
             if self.behind || self.schedule.is_some() {
                 self.make_plan(id, now);
             }
         }
+        self.departures.forget_before(now);
         touched
     }
 
@@ -591,10 +946,12 @@ impl World {
         for id in ids {
             let mut touched = Vec::new();
             let before = self.state.ships.get(id).and_then(Ship::due);
+            // The reference finds every departure itself.
+            let none = Departures::default();
             self.state
-                .ship_event(id, &self.data, &mut self.notices, &mut touched);
+                .ship_event(id, &self.data, &none, &mut self.notices, &mut touched);
             if before == Some(now) {
-                self.plans.remove(&id);
+                self.forget_plans(id);
             }
         }
     }
@@ -617,6 +974,7 @@ impl World {
         let data = Arc::clone(&self.data);
         for (bubble, ids) in self.state.things.bubbles() {
             self.state.step_bubble(bubble, &ids, now, &data);
+            self.profile.bubble_steps += 1;
         }
     }
 
@@ -644,7 +1002,8 @@ impl World {
             return;
         };
         if clock < t {
-            ship.run(clock, t, data.bodies(), parts);
+            let (ran, _) = ship.run(clock, t, data.bodies(), parts);
+            self.profile.ship_ticks_for_physics += ran;
             self.work += t - clock;
         }
         self.ship_clocks.insert(id, t);
@@ -675,6 +1034,7 @@ impl World {
 
     /// Returns every entity that may have changed.
     fn apply_commands(&mut self, now: Tick) -> Vec<EntityId> {
+        let timer = Timer::start();
         let mut touched = Vec::new();
         while let Some(entry) = self.state.queue.first_entry() {
             let (tick, player, seq) = *entry.key();
@@ -684,9 +1044,10 @@ impl World {
             let cmd = entry.remove();
             // A command may change a bubble: what rested may not any longer.
             self.state.things.wake();
-            if let Some(ship) = cmd.ship() {
+            let ship = cmd.ship();
+            if let Some(ship) = ship {
                 self.bring_ship(ship, now);
-                self.plans.remove(&ship);
+                self.forget_plans(ship);
             }
             let mut targets = self.state.targets(&cmd);
             if let (Some(schedule), _, mut ctx) = parts!(self) {
@@ -701,6 +1062,12 @@ impl World {
             );
             touched.append(&mut targets);
             touched.append(&mut changed);
+            // A ship steered by hand is run ahead from now, as a flight on a route is.
+            if let Some(ship) = ship
+                && (self.behind || self.schedule.is_some())
+            {
+                self.make_plan(ship, now);
+            }
             self.outcomes.push(Outcome {
                 tick,
                 player,
@@ -708,6 +1075,7 @@ impl World {
                 result,
             });
         }
+        self.profile.add(Span::Commands, timer);
         touched
     }
 
@@ -824,7 +1192,8 @@ impl WorldState {
             Command::SetDriveMode { ship, .. }
             | Command::TakeControl { ship }
             | Command::ReleaseControl { ship }
-            | Command::Steer { ship, .. } => self.ship_targets(ship),
+            | Command::Steer { ship, .. }
+            | Command::SetOrbit { ship, .. } => self.ship_targets(ship),
             Command::SetSpin { .. }
             | Command::Drop { .. }
             | Command::Walk { .. }
@@ -897,7 +1266,14 @@ impl WorldState {
             } => {
                 let (grid, placement) =
                     self.layout.plan_on_ground(kind, body, at, heading, data)?;
-                let id = self.entities.insert(Entity::new(kind));
+                let mut entity = Entity::new(kind);
+                // A drill mines what is under it.
+                if kind == BuildingKind::MiningDrill {
+                    let ore = layout::deposit_under(&grid, &placement, data);
+                    let recipe = ore.and_then(|ore| data.mining_recipe(ore));
+                    entity.set_recipe(recipe.ok_or(Rejection::NoDeposit)?, data);
+                }
+                let id = self.entities.insert(entity);
                 self.layout.add_on_ground(id, grid, placement);
                 touched.push(id);
                 return Ok(Some(id));
@@ -939,7 +1315,8 @@ impl WorldState {
             | Command::TakeControl { .. }
             | Command::ReleaseControl { .. }
             | Command::Steer { .. }
-            | Command::SetSpin { .. } => return self.apply_ship(cmd, data, touched),
+            | Command::SetSpin { .. }
+            | Command::SetOrbit { .. } => return self.apply_ship(cmd, data, touched),
             Command::Drop { .. } | Command::Walk { .. } | Command::RemoveThing { .. } => {
                 return self.apply_thing(cmd, data);
             }
@@ -951,12 +1328,25 @@ impl WorldState {
                 let Entity::Machine(m) = entity else {
                     return Err(Rejection::WrongBuilding);
                 };
-                let made_in = data.recipe(recipe).ok_or(Rejection::NoSuchRecipe)?.made_in;
-                if m.kind != made_in {
+                let found = data.recipe(recipe).ok_or(Rejection::NoSuchRecipe)?;
+                if m.kind != found.made_in {
                     return Err(Rejection::WrongBuilding);
                 }
-                if m.recipe != Some(recipe) {
-                    let lost = entity.contents(data);
+                // A drill on the ground only mines what is under it.
+                if m.kind == BuildingKind::MiningDrill
+                    && let Some(ore) = self.layout.deposit(machine, data)
+                    && found.outputs.iter().any(|stack| Some(stack.item) != ore)
+                {
+                    return Err(Rejection::NoDeposit);
+                }
+                if m.recipe != Choice::Set(recipe) {
+                    // One that picked this recipe keeps what it has.
+                    let kept = m.recipe.id() == Some(recipe);
+                    let lost = if kept {
+                        Vec::new()
+                    } else {
+                        entity.contents(data)
+                    };
                     entity.set_recipe(recipe, data);
                     self.discard(lost);
                     touched.push(machine);

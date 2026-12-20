@@ -65,14 +65,22 @@ fn two_grids() {
 fn docking() {
     let log = parse_log(include_str!("../../logs/docking.ron"));
     let world = world_with(Arc::new(GameData::built_in()), &log);
-    check(
+    let mut world = check(
         world,
         &[
-            (1_000, 0x17c4_e8f8_a658_312d),
-            (20_000, 0xca47_d9f2_80e9_f8ee),
+            (1_000, 0x654f_c984_1a98_6b76),
+            (20_000, 0x8cf6_ed9c_4a3c_a2f9),
             // Just after the first docking.
-            (210_000, 0x5cde_ed45_59c2_01ab),
+            (210_000, 0x96b0_27d4_6c0a_d20c),
         ],
+    );
+    let outcomes = world.take_outcomes();
+    assert!(outcomes.iter().all(|o| o.result.is_ok()), "{outcomes:?}");
+    let ship = world.ship(sim::ShipId(0)).unwrap();
+    assert!(
+        matches!(ship.motion, sim::ships::Motion::Landed { pad: Some(_), .. }),
+        "docked: {:?}",
+        ship.motion
     );
 }
 

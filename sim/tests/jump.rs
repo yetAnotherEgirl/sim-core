@@ -7,10 +7,10 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{FileFailurePersistence, TestRunner};
-use sim::objects::{Side, Storage};
+use sim::objects::{Choice, Side, Storage};
 use sim::{
-    BuildingKind, Command, Entity, EntityId, GameData, ItemId, Stamped, Tick, Tier, World,
-    WorldState,
+    BuildingKind, Command, Entity, EntityId, GameData, ItemId, RecipeId, Stamped, Tick, Tier,
+    World, WorldState,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -345,7 +345,8 @@ fn targets(cmd: &Command) -> Vec<EntityId> {
         | Command::SetSpin { .. }
         | Command::Drop { .. }
         | Command::Walk { .. }
-        | Command::RemoveThing { .. } => vec![],
+        | Command::RemoveThing { .. }
+        | Command::SetOrbit { .. } => vec![],
     }
 }
 
@@ -367,6 +368,7 @@ fn generated_layouts_cut_and_join_islands() {
         stops.dedup();
         let mut before = BTreeMap::new();
         let mut kinds = BTreeMap::new();
+        let mut picked = BTreeMap::<EntityId, BTreeSet<RecipeId>>::new();
         for (i, stop) in stops.into_iter().enumerate() {
             if i % 8 == 0 {
                 // Cut afresh, as after a step or loading.
@@ -412,6 +414,16 @@ fn generated_layouts_cut_and_join_islands() {
                 }
             }
             for (id, entity) in world.entities() {
+                if let Entity::Machine(m) = entity
+                    && let Choice::Picked(recipe) = m.recipe
+                {
+                    found.insert("furnace picked a recipe");
+                    let recipes = picked.entry(id).or_default();
+                    recipes.insert(recipe);
+                    if recipes.len() > 1 {
+                        found.insert("furnace switched recipes");
+                    }
+                }
                 let Entity::Storage(storage) = entity else {
                     continue;
                 };
@@ -469,6 +481,8 @@ fn generated_layouts_cut_and_join_islands() {
         ("filter for a kind not held", 5),
         ("links of a cut storage edited", 4),
         ("edit beside a cut storage", 45),
+        ("furnace picked a recipe", 30),
+        ("furnace switched recipes", 3),
     ] {
         let count = seen.get(what).copied().unwrap_or(0);
         assert!(count * 100 >= SAMPLES * percent, "{what}: only {count}");

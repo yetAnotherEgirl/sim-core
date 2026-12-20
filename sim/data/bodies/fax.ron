@@ -1,0 +1,26 @@
+(
+    id: 7,
+    radius_km: 180,
+    pull: SurfaceGravity(1766),
+    orbit: Some((around: "indignor", radius_km: 20700)),
+    // -x always faces indignor.
+    day: Locked,
+    terrain: Some((
+        seed: 7,
+        rules: Fax,
+        region_m: Some(30000),
+        relief: [
+            Hills(wavelength_m: 100000, octaves: 6, height_m: 500),
+            // Taller where more heat flows; the hottest hold lava lakes.
+            Volcanoes(size_m: 40000, coverage_permille: 450, height_m: 3000, caldera_permille: 250,
+                heat_map: Some("heat_flow")),
+        ],
+        maps: [
+            (name: "heat_flow", seed: 1, noise: 140, wavelength_deg: 40, base: Flat(130)),
+            // Highest on the side facing indignor.
+            (name: "radiation", seed: 2, noise: 20, wavelength_deg: 30,
+                base: FromPoint((-1, 0, 0), [(0, 230), (180, 120)])),
+        ],
+        deposits: Some((ores: [("iron_ore", 1), ("copper_ore", 1)], spacing_m: 150, coverage_permille: 500)),
+    )),
+)

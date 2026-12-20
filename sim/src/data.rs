@@ -20,8 +20,9 @@
 
 use crate::maths_types::time::{TICKS_PER_SECOND, Tick, seconds_to_ticks};
 pub use crate::objects::BuildingKind;
-use crate::orbits::bodies::{self, Bodies, RawBody, RawScale};
+use crate::orbits::bodies::{self, Bodies, BodyId, RawBody, RawScale};
 use crate::ships::design::ShipData;
+use crate::terrain::Terrain;
 use serde::de::{DeserializeOwned, IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 
@@ -152,6 +153,20 @@ impl GameData {
         raw.validate().map_err(|(_, e)| e)
     }
 
+    /// The same data with the terrain of every body made from other seeds (`salt` mixed
+    /// into each), for trying other worlds. Salt 0 gives the data unchanged; any other
+    /// changes its [`stable_hash`](crate::world::hash::stable_hash), so saves made with
+    /// one don't load with the other.
+    pub fn with_terrain_seed(&self, salt: u64) -> Self {
+        let mut data = self.clone();
+        for (id, body) in self.bodies.iter() {
+            let terrain = body.terrain.reseeded(&body.name, salt, &self.items);
+            let terrain = terrain.expect("seeds can't make valid terrain invalid");
+            data.bodies.set_terrain(id, terrain);
+        }
+        data
+    }
+
     pub fn item(&self, name: &str) -> Option<ItemId> {
         index_of(self.items.iter(), name).map(ItemId)
     }
@@ -172,8 +187,35 @@ impl GameData {
         self.recipes.get(usize::from(id.0))
     }
 
+    /// Every recipe made in a kind of building, by id.
+    pub fn recipes_in(&self, kind: BuildingKind) -> impl Iterator<Item = (RecipeId, &Recipe)> {
+        let all = (0..).map(RecipeId).zip(&self.recipes);
+        all.filter(move |(_, recipe)| recipe.made_in == kind)
+    }
+
+    /// The recipe a building picks for itself when given `item`: the first made
+    /// in it whose only input is that item. Lowest id first, so appending recipes
+    /// never changes what an existing one picks.
+    pub fn recipe_for_input(&self, kind: BuildingKind, item: ItemId) -> Option<RecipeId> {
+        let mut found = self.recipes_in(kind);
+        let takes =
+            |recipe: &Recipe| matches!(recipe.inputs[..], [Stack { item: i, .. }] if i == item);
+        found.find(|(_, recipe)| takes(recipe)).map(|(id, _)| id)
+    }
+
     pub fn belt_tier(&self, id: BeltTierId) -> Option<&BeltTier> {
         self.belt_tiers.get(usize::from(id.0))
+    }
+
+    /// The recipe a mining drill on a deposit of this item runs: the first that makes
+    /// only it.
+    pub fn mining_recipe(&self, item: ItemId) -> Option<RecipeId> {
+        let found = self.recipes.iter().position(|r| {
+            r.made_in == BuildingKind::MiningDrill
+                && r.outputs.len() == 1
+                && r.outputs[0].item == item
+        });
+        found.map(|i| RecipeId(i as u16))
     }
 
     pub fn belt_item_spacing_mm(&self) -> i64 {
@@ -186,6 +228,11 @@ impl GameData {
 
     pub fn bodies(&self) -> &Bodies {
         &self.bodies
+    }
+
+    /// The surface of a body, if it exists.
+    pub fn terrain(&self, body: BodyId) -> Option<&Terrain> {
+        self.bodies.get(body).map(|b| &b.terrain)
     }
 
     pub fn ships(&self) -> Option<&ShipData> {
@@ -389,7 +436,7 @@ impl RawData {
         check_names("body", self.bodies.iter().map(|b| &b.name))
             .map_err(|(i, e)| (Part::Body(i), e))?;
         self.scale.check().map_err(|e| (Part::Scale, e))?;
-        let bodies =
+        let (mut bodies, terrains) =
             bodies::resolve(self.bodies, &self.scale).map_err(|(i, e)| (Part::Body(i), e))?;
 
         if let Some(ships) = &self.ships {
@@ -424,6 +471,14 @@ impl RawData {
             })
             .collect::<Result<_, _>>()?;
 
+        for (i, spec) in terrains.into_iter().enumerate() {
+            let Some(spec) = spec else { continue };
+            let id = BodyId(i as u16);
+            let body = bodies.get(id).expect("one spec per body");
+            let terrain = Terrain::new(id, &body.name.clone(), body.radius, spec, &items)
+                .map_err(|e| (Part::Body(i), format!("terrain: {e}")))?;
+            bodies.set_terrain(id, terrain);
+        }
         Ok(GameData {
             items,
             recipes,

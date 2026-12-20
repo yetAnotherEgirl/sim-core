@@ -219,7 +219,7 @@ impl Ship {
             half: [50_000_000, 1_000_000, 50_000_000],
             turn: [ONE, 0, 0, 0],
         };
-        let moved = physics::step(&[floor], &[mover]);
+        let moved = physics::step(&[floor], &[], &[mover]);
         *rigid = moved[0].rigid;
         Report {
             thrust: push.length(),

@@ -23,7 +23,9 @@ pub enum About {
     /// A ship on a route has docked.
     ShipDocked(ShipId),
     /// A ship on a route wasn't close enough to its pad when its flight ended, or the pad
-    /// is gone. It has left its route.
+    /// is gone; or a ship flying into an orbit ended far from it. It has left its route.
     ShipMissed(ShipId),
+    /// A ship has flown into the orbit it was told to, and coasts there.
+    ShipInOrbit(ShipId),
     // Only append: saves store the position.
 }

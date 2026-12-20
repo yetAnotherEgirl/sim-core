@@ -1,0 +1,20 @@
+(
+    id: 6,
+    // At the cloud tops.
+    radius_km: 3500,
+    pull: SurfaceGravity(14715),
+    orbit: Some((around: "fornax", radius_km: 2507000)),
+    day: Seconds(9720),
+    // No surface: the "biomes" are its storm bands.
+    terrain: Some((
+        seed: 6,
+        rules: Indignor,
+        maps: [
+            (name: "storm_bands", seed: 1, noise: 20, wavelength_deg: 10,
+                base: Latitude([(-90, 20), (-75, 30), (-65, 60), (-50, 150), (-40, 80), (-28, 160),
+                    (-15, 90), (-5, 190), (5, 190), (15, 90), (28, 160), (40, 80), (50, 150),
+                    (65, 60), (75, 30), (90, 20)])),
+        ],
+        spots: [(biome: "great storm", at: (927, -375, 0), radius_m: 1200000)],
+    )),
+)

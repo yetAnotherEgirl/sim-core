@@ -5,10 +5,12 @@
 use super::design::{DriveMode, Specs};
 use super::dock::DOCKING;
 use super::flight::{flying, per_tick_squared};
+use super::insertion::{self, BurnInfo, Flight, OrbitTarget};
 use super::route::{self, CAPTURE_DISTANCE, CAPTURE_SPEED, Start};
 use super::spin::{Spin, accel_from, from_rpm};
 use super::{Attitude, Cargo, Manual, Motion, Phase, Route, Ship, ShipId, Stop};
 use crate::data::{BuildingKind, GameData};
+use crate::maths_types::fx::Mm;
 use crate::maths_types::real::{Real, Vec3};
 use crate::maths_types::rotation::Quat;
 use crate::maths_types::time::Tick;
@@ -207,16 +209,33 @@ impl WorldState {
                     accel_from(rings.spin_up_rpm_per_minute),
                 );
             }
+            Command::SetOrbit {
+                ship: id,
+                target,
+                cruise,
+            } => {
+                data.ships().ok_or(Rejection::NoShipParts)?;
+                if !CRUISE.contains(&cruise) {
+                    return Err(Rejection::BadRoute);
+                }
+                self.ships.get(id).ok_or(Rejection::NoSuchShip)?;
+                let planned = self.plan_orbit(id, target, cruise, data)?;
+                // Nothing is rejected from here on.
+                self.undock(id, touched);
+                self.start_orbit(id, target, cruise, planned.flight, data);
+            }
             _ => unreachable!("not about a ship"),
         }
         Ok(None)
     }
 
     /// Docks or leaves, if a ship on a route is due to at `now`.
+    /// `departures` are answers found in advance, if any: see [`route::Departures`].
     pub(crate) fn ship_event(
         &mut self,
         id: ShipId,
         data: &GameData,
+        departures: &route::Departures,
         notices: &mut Vec<Notice>,
         touched: &mut Vec<EntityId>,
     ) {
@@ -230,7 +249,10 @@ impl WorldState {
         match ship.route.as_ref().map(|route| &route.phase) {
             Some(Phase::Docked { .. }) => self.leave(id, data, notices, touched),
             Some(Phase::Flying { .. }) => self.arrive(id, data, notices),
-            Some(Phase::Docking { .. }) => self.finish_docking(id, data, notices, touched),
+            Some(Phase::Docking { .. }) => {
+                self.finish_docking(id, data, departures, notices, touched);
+            }
+            Some(Phase::Orbit { .. }) => self.reach_orbit(id, data, notices),
             None => {}
         }
     }
@@ -248,7 +270,7 @@ impl WorldState {
         let ship = self.ships.get(id).expect("due");
         let route = ship.route.as_ref().expect("due");
         let Some((place, standing_on)) = ship.landed_at() else {
-            return self.give_up(id, now, notices);
+            return self.leave_from_space(id, data);
         };
         let at = usize::from(route.at);
         let here = standing_on == Some(route.stops[at].pad);
@@ -318,11 +340,30 @@ impl WorldState {
         };
     }
 
+    /// What [`finish_docking`](Self::finish_docking) will ask [`route::departure`], if a
+    /// ship docking now goes on as it is: to be looked for in advance.
+    pub(crate) fn departure_after_docking(&self, id: ShipId) -> Option<route::Departure> {
+        let route = self.ships.get(id)?.route.as_ref()?;
+        let Phase::Docking { until } = route.phase else {
+            return None;
+        };
+        let at = usize::from(route.at);
+        let stop = route.stops[at];
+        let next = route.stops[(at + 1) % route.stops.len()];
+        Some(route::Departure {
+            place: self.layout.pad(stop.pad)?.place,
+            earliest: until + stop.dwell,
+            to: self.layout.pad(next.pad)?,
+            cruise: per_tick_squared(route.cruise.into()),
+        })
+    }
+
     /// Docks, if physics brought it to stand on the pad.
     fn finish_docking(
         &mut self,
         id: ShipId,
         data: &GameData,
+        departures: &route::Departures,
         notices: &mut Vec<Notice>,
         touched: &mut Vec<EntityId>,
     ) {
@@ -338,7 +379,17 @@ impl WorldState {
         let next = route.stops[(usize::from(route.at) + 1) % route.stops.len()];
         let cruise = per_tick_squared(route.cruise.into());
         let leave = match self.layout.pad(next.pad) {
-            Some(next) => route::departure(bodies, pad.place, now + stop.dwell, &next, cruise),
+            Some(next) => {
+                let question = route::Departure {
+                    place: pad.place,
+                    earliest: now + stop.dwell,
+                    to: next,
+                    cruise,
+                };
+                departures
+                    .find(&question)
+                    .unwrap_or_else(|| question.find(bodies))
+            }
             None => now + stop.dwell,
         };
         ship.motion = landed;
@@ -378,6 +429,14 @@ impl WorldState {
         let Some(route) = &ship.route else {
             return;
         };
+        if let Phase::Orbit { target, .. } = route.phase {
+            let cruise = route.cruise;
+            match self.plan_orbit(id, target, cruise, data) {
+                Ok(planned) => self.start_orbit(id, target, cruise, planned.flight, data),
+                Err(_) => self.ships.get_mut(id).expect("there").route = None,
+            }
+            return;
+        }
         let cruise = per_tick_squared(route.cruise.into());
         let at = usize::from(route.at) % route.stops.len();
         let (at, phase) = match ship.motion {
@@ -405,6 +464,22 @@ impl WorldState {
                 let (frame, state) = ship.state(bodies, now);
                 let start = Start::Moving { frame, state };
                 let legs = route::legs(bodies, start, now, &pad, cruise);
+                let mu = bodies.get(frame).expect("its frame").mu;
+                // Through a body is no way to go: it waits on rails until the way
+                // is clear, if it is on rails.
+                if !route::is_clear(bodies, start, &legs)
+                    && let Some(conic) = insertion::safe_orbit(bodies, frame, mu, state, now)
+                {
+                    let leave =
+                        route::departure_moving(bodies, frame, &conic, now + 1, &pad, cruise);
+                    let ship = self.ships.get_mut(id).expect("there");
+                    let turn = Quat::from_units(ship.attitude_turn());
+                    ship.coast(frame, state, turn, now, bodies);
+                    let route = ship.route.as_mut().expect("there");
+                    route.at = at as u16;
+                    route.phase = Phase::Docked { leave };
+                    return;
+                }
                 let legs = legs.iter().map(|p| p.leg).collect();
                 (
                     at,
@@ -439,7 +514,13 @@ impl WorldState {
         else {
             return;
         };
-        let stop = route.stops[usize::from(route.at) % route.stops.len()];
+        // A flight into orbit has no stops.
+        let Some(&stop) = route
+            .stops
+            .get(usize::from(route.at) % route.stops.len().max(1))
+        else {
+            return;
+        };
         if stop.pad == pad {
             let (from, to) = ports(&stop, hold);
             if self.links.get(from) == Some(to) {
@@ -459,5 +540,192 @@ impl WorldState {
             self.links.connect(from, to);
             touched.extend([from.entity, to.entity]);
         }
+    }
+}
+
+/// A flight into orbit as planned for a ship, and what it is expected to take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedOrbit {
+    pub flight: Flight,
+    pub burns: Vec<BurnInfo>,
+    /// mg.
+    pub propellant: Real,
+    /// What the ship has aboard as it starts, in mg.
+    pub aboard: u64,
+}
+
+impl WorldState {
+    /// What a ship's hold has in it now, which counts for its mass once it leaves.
+    fn cargo_now(&self, id: ShipId, data: &GameData) -> u64 {
+        let Some(ship) = self.ships.get(id) else {
+            return 0;
+        };
+        if ship.landed_at().is_none() {
+            return ship.cargo;
+        }
+        ship.hold
+            .and_then(|hold| self.entities.get(hold))
+            .map_or(0, |hold| {
+                hold.contents(data).iter().map(|(_, count)| count).sum()
+            })
+    }
+
+    /// Plans a flight into orbit for a ship as it is now, and checks that it can fly it.
+    /// Changes nothing.
+    pub(crate) fn plan_orbit(
+        &self,
+        id: ShipId,
+        target: OrbitTarget,
+        cruise: u32,
+        data: &GameData,
+    ) -> Result<PlannedOrbit, Rejection> {
+        let now = self.tick;
+        let bodies = data.bodies();
+        let parts = data.ships().ok_or(Rejection::NoShipParts)?;
+        let ship = self.ships.get(id).ok_or(Rejection::NoSuchShip)?;
+        let start = match ship.landed_at() {
+            Some((place, _)) => Start::At(place),
+            None => {
+                let (frame, state) = ship.state(bodies, now);
+                Start::Moving { frame, state }
+            }
+        };
+        let relief = data.terrain(target.body).map_or(Mm(0), |t| t.relief());
+        let flight = insertion::plan(
+            bodies,
+            start,
+            now,
+            target,
+            relief,
+            insertion::cruise_of(cruise),
+        )?;
+        let burns = insertion::burns_info(bodies, &flight);
+        let cargo = self.cargo_now(id, data);
+        let propellant = insertion::check(
+            &burns,
+            &ship.specs,
+            ship.mode,
+            ship.propellant,
+            cargo,
+            parts,
+        )?;
+        Ok(PlannedOrbit {
+            flight,
+            burns,
+            propellant,
+            aboard: ship.propellant,
+        })
+    }
+
+    /// Sets a ship on a flight into orbit, planned from now. It must not be docked.
+    fn start_orbit(
+        &mut self,
+        id: ShipId,
+        target: OrbitTarget,
+        cruise: u32,
+        flight: Flight,
+        data: &GameData,
+    ) {
+        let now = self.tick;
+        let bodies = data.bodies();
+        let cargo = self.cargo_now(id, data);
+        let ship = self.ships.get_mut(id).expect("checked");
+        ship.leave_physics(now, bodies);
+        ship.route = Some(Route {
+            stops: vec![],
+            cruise,
+            at: 0,
+            phase: Phase::Orbit {
+                target,
+                burns: flight.burns,
+                burn: 0,
+                aim: None,
+            },
+        });
+        // Flown by hand, it waits until let go, and is planned again then.
+        if ship.manual.is_some() {
+            return;
+        }
+        match ship.motion {
+            Motion::Landed { .. } => {
+                ship.cargo = cargo;
+                ship.lift_off(now, bodies);
+            }
+            Motion::Coasting {
+                frame, conic, turn, ..
+            } => {
+                let state = conic.at(now);
+                if ship.burn_due(now) {
+                    let attitude = Attitude { turn, spin: [0; 3] };
+                    ship.motion = flying(frame, state, attitude);
+                } else {
+                    // Looked at again when the first burn starts.
+                    ship.coast(frame, state, Quat::from_units(turn), now, bodies);
+                }
+            }
+            Motion::Flying { .. } | Motion::Docking { .. } => {}
+        }
+    }
+
+    /// Leaves for the stop it is going to from away from the ground, if the way is
+    /// clear, or else waits on rails for when it will be.
+    fn leave_from_space(&mut self, id: ShipId, data: &GameData) {
+        let now = self.tick;
+        let bodies = data.bodies();
+        let ship = self.ships.get(id).expect("due");
+        let route = ship.route.as_ref().expect("due");
+        let Some(pad) = route
+            .stops
+            .get(usize::from(route.at))
+            .and_then(|stop| self.layout.pad(stop.pad))
+        else {
+            return;
+        };
+        let cruise = per_tick_squared(route.cruise.into());
+        let (frame, state) = ship.state(bodies, now);
+        let start = Start::Moving { frame, state };
+        let planned = route::legs(bodies, start, now, &pad, cruise);
+        let mu = bodies.get(frame).expect("its frame").mu;
+        let ship = self.ships.get_mut(id).expect("due");
+        if !route::is_clear(bodies, start, &planned)
+            && let Some(conic) = insertion::safe_orbit(bodies, frame, mu, state, now)
+        {
+            let leave = route::departure_moving(bodies, frame, &conic, now + 1, &pad, cruise);
+            ship.route.as_mut().expect("due").phase = Phase::Docked { leave };
+            return;
+        }
+        if let Motion::Coasting { turn, .. } = ship.motion {
+            let attitude = Attitude { turn, spin: [0; 3] };
+            ship.motion = flying(frame, state, attitude);
+        }
+        ship.route.as_mut().expect("due").phase = Phase::Flying {
+            legs: planned.iter().map(|p| p.leg).collect(),
+            leg: 0,
+            aim: None,
+        };
+    }
+
+    /// The last burn into orbit has ended: it leaves its route and coasts on, on rails.
+    fn reach_orbit(&mut self, id: ShipId, data: &GameData, notices: &mut Vec<Notice>) {
+        let now = self.tick;
+        let bodies = data.bodies();
+        let ship = self.ships.get_mut(id).expect("due");
+        let Some(last) = ship.burns().last().copied() else {
+            return;
+        };
+        let (frame, state) = ship.state(bodies, now);
+        let aim = last.to.state(bodies, now, frame);
+        let part = Real::from_ratio(1, 100);
+        let is_close = (state.pos - aim.pos).length() <= aim.pos.length() * part
+            && (state.vel - aim.vel).length() <= aim.vel.length() * part;
+        ship.route = None;
+        if let Motion::Flying { attitude, .. } = ship.motion {
+            ship.coast(frame, state, attitude.quat(), now, bodies);
+        }
+        let about = match is_close {
+            true => About::ShipInOrbit(id),
+            false => About::ShipMissed(id),
+        };
+        notices.push(Notice { tick: now, about });
     }
 }

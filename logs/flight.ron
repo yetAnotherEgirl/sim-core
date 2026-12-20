@@ -1,0 +1,14 @@
+// A hauler on a cargo route from a pad on Solum to one on Pulvaris, with nothing else:
+// for measuring what a ship in flight costs (headless --frames). As docking.ron, without
+// the robot and the crate.
+[
+    (tick: 0, player: (0), seq: 0, cmd: BuildOnGround(kind: DockingPad, body: (1), at: (x: 640000000, y: 0, z: 0), heading: 0)),
+    (tick: 0, player: (0), seq: 1, cmd: BuildOnGround(kind: MiningDrill, body: (1), at: (x: 640000000, y: 0, z: 15000), heading: 0)),
+    (tick: 0, player: (0), seq: 2, cmd: BuildOnGround(kind: DockingPad, body: (2), at: (x: -174000000, y: 0, z: 0), heading: 0)),
+    (tick: 0, player: (0), seq: 3, cmd: BuildOnGround(kind: Storage, body: (2), at: (x: -174000000, y: 0, z: 12000), heading: 0)),
+    (tick: 0, player: (0), seq: 4, cmd: SetRecipe(machine: (1), recipe: (0))),
+    (tick: 1, player: (0), seq: 0, cmd: LayBelt(from: (entity: (1), port: 0), to: (entity: (0), port: 0), tier: (0))),
+    (tick: 1, player: (0), seq: 1, cmd: LayBelt(from: (entity: (2), port: 0), to: (entity: (3), port: 0), tier: (1))),
+    (tick: 1, player: (0), seq: 2, cmd: BuildShip(pad: (0), design: (blocks: [(part: FusionTorch, at: (0, 0, 0)), (part: Radiator, at: (1, 0, 0)), (part: Tank, at: (1, 1, 0)), (part: Radiator, at: (-1, 0, 0)), (part: Tank, at: (-1, 1, 0)), (part: Radiator, at: (0, 0, 1)), (part: Tank, at: (0, 1, 1)), (part: Radiator, at: (0, 0, -1)), (part: Tank, at: (0, 1, -1)), (part: Tank, at: (0, 1, 0)), (part: Tank, at: (0, 2, 0)), (part: Tank, at: (1, 2, 0)), (part: Tank, at: (-1, 2, 0)), (part: Hull, at: (0, 2, 1)), (part: Hull, at: (0, 2, -1)), (part: CargoHold, at: (0, 3, 0)), (part: Hull, at: (1, 3, 0)), (part: Hull, at: (-1, 3, 0)), (part: Hull, at: (0, 3, 1)), (part: Hull, at: (0, 3, -1)), (part: Gyroscope, at: (0, 4, 0)), (part: Gyroscope, at: (1, 4, 0)), (part: Hull, at: (-1, 4, 0)), (part: DockingPort, at: (0, 5, 0))], rings: []))),
+    (tick: 2, player: (0), seq: 0, cmd: SetRoute(ship: (0), stops: [(pad: (0), cargo: Load, dwell: 36000), (pad: (2), cargo: Unload, dwell: 36000)], cruise: 3270)),
+]

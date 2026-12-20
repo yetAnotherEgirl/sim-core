@@ -14,12 +14,15 @@
 use super::Leg;
 use super::design::{DriveMode, ShipData, Specs};
 use super::flight::guidance;
+use crate::data::GameData;
 use crate::maths_types::real::{Real, Vec3};
 use crate::maths_types::time::{TICKS_PER_SECOND, Tick};
 use crate::orbits::bodies::{Bodies, BodyId, Place};
-use crate::orbits::orbit::{State, gravity};
+use crate::orbits::orbit::{Conic, State, gravity};
 use crate::orbits::solve::next_change;
+use crate::pool::{self, Job};
 use crate::world::layout::Pad;
+use std::sync::{Arc, Condvar, Mutex};
 
 /// How close a ship has to be to the point above its pad, and how fast relative to it, to
 /// dock there when its flight ends. In mm, and mm per tick.
@@ -77,7 +80,7 @@ pub fn approach(pad: &Pad) -> Place {
 
 /// The acceleration that the guidance asks for at the start and at the end of a leg
 /// flown as planned: the most it ever does, as it changes evenly in between.
-fn peak(from: State, to: State, ticks: Tick) -> Real {
+pub(crate) fn peak(from: State, to: State, ticks: Tick) -> Real {
     let start = guidance(from, to, ticks);
     let t = Real::from_int(ticks as i64);
     let miss = to.pos - (from.pos + from.vel * t);
@@ -96,10 +99,14 @@ pub fn leg_ticks(
     to: Place,
     cruise: Real,
 ) -> Tick {
-    let fits = |ticks: Tick| {
-        let target = bodies.place_state(to, start + ticks, frame);
-        peak(from, target, ticks) <= cruise
-    };
+    ticks_for(from, start, cruise, |arrive| {
+        bodies.place_state(to, arrive, frame)
+    })
+}
+
+/// The same, to be where `target` says on arrival, given the tick of arriving.
+pub fn ticks_for(from: State, start: Tick, cruise: Real, target: impl Fn(Tick) -> State) -> Tick {
+    let fits = |ticks: Tick| peak(from, target(start + ticks), ticks) <= cruise;
     let mut high = TICKS_PER_SECOND;
     while !fits(high) && high < 1 << 32 {
         high *= 2;
@@ -218,6 +225,31 @@ pub fn departure(bodies: &Bodies, place: Place, earliest: Tick, pad: &Pad, cruis
     next_change(earliest, until, LOOK_EVERY, clear).unwrap_or(until)
 }
 
+/// The same, for a ship coasting on a conic around `frame` rather than standing on the
+/// ground: the first tick from `earliest` on at which a flight from where it will be
+/// then is clear. `None` if it isn't on a conic.
+pub fn departure_moving(
+    bodies: &Bodies,
+    frame: BodyId,
+    conic: &Conic,
+    earliest: Tick,
+    pad: &Pad,
+    cruise: Real,
+) -> Tick {
+    let clear = |tick| {
+        let start = Start::Moving {
+            frame,
+            state: conic.at(tick),
+        };
+        is_clear(bodies, start, &legs(bodies, start, tick, pad, cruise))
+    };
+    if clear(earliest) {
+        return earliest;
+    }
+    let until = earliest.saturating_add(LOOK_FOR);
+    next_change(earliest, until, LOOK_EVERY, clear).unwrap_or(until)
+}
+
 /// What a flight is expected to take, worked out from its legs flown as planned and
 /// the rocket equation. The flight plan has the true figures once it has started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,4 +298,93 @@ pub fn estimate(
         delta_v,
         propellant: specs.propellant_for(mode, delta_v, propellant, cargo, data),
     })
+}
+
+/// A question for [`departure`]: when a ship standing at `place` may leave, at the
+/// earliest at `earliest`, for `to`, with the guidance limited to `cruise`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Departure {
+    pub place: Place,
+    pub earliest: Tick,
+    pub to: Pad,
+    pub cruise: Real,
+}
+
+impl Departure {
+    pub fn find(&self, bodies: &Bodies) -> Tick {
+        departure(bodies, self.place, self.earliest, &self.to, self.cruise)
+    }
+}
+
+/// Departures looked for in advance on the worker pool (`crate::pool`), as they can take
+/// a few milliseconds each: a cache outside the state. An answer is only used for exactly
+/// the question it was found for, so it is always what [`Departure::find`] would give.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Departures(Vec<Arc<Search>>);
+
+#[derive(Debug)]
+pub(crate) struct Search {
+    question: Departure,
+    /// Which jobs go first, as for flight plans: the tick it was asked at.
+    asked: Tick,
+    data: Arc<GameData>,
+    /// The answer, or `None` if looking for it panicked.
+    answer: Mutex<Option<Option<Tick>>>,
+    found: Condvar,
+}
+
+impl Job for Search {
+    fn priority(&self) -> Tick {
+        self.asked
+    }
+
+    fn work(&self) -> bool {
+        let tick = self.question.find(self.data.bodies());
+        *self.answer.lock().expect("never poisoned") = Some(Some(tick));
+        self.found.notify_all();
+        false
+    }
+
+    fn fail(&self) {
+        *self.answer.lock().expect("never poisoned") = Some(None);
+        self.found.notify_all();
+    }
+}
+
+impl Departures {
+    /// Starts looking for a departure, unless that is already being done.
+    pub(crate) fn start(&mut self, question: Departure, asked: Tick, data: &Arc<GameData>) {
+        if self.0.iter().any(|search| search.question == question) {
+            return;
+        }
+        let search = Arc::new(Search {
+            question,
+            asked,
+            data: Arc::clone(data),
+            answer: Mutex::new(None),
+            found: Condvar::new(),
+        });
+        let job: Arc<dyn Job> = search.clone();
+        pool::submit(&job);
+        self.0.push(search);
+    }
+
+    /// The answer to a question asked before, waiting for it if need be. `None` if it
+    /// wasn't asked.
+    pub(crate) fn find(&self, question: &Departure) -> Option<Tick> {
+        let search = self.0.iter().find(|search| search.question == *question)?;
+        let mut answer = search.answer.lock().expect("never poisoned");
+        loop {
+            match *answer {
+                Some(Some(tick)) => return Some(tick),
+                Some(None) => panic!("looking for a departure failed"),
+                None => answer = search.found.wait(answer).expect("never poisoned"),
+            }
+        }
+    }
+
+    /// Forgets the questions about leaving before `tick`, which can't be asked again.
+    pub(crate) fn forget_before(&mut self, tick: Tick) {
+        self.0.retain(|search| search.question.earliest >= tick);
+    }
 }

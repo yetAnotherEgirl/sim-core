@@ -9,6 +9,7 @@ use crate::maths_types::real::{Angle, Pos, Real, Vec3};
 use crate::maths_types::time::{Tick, seconds_to_ticks};
 use crate::orbits::orbit::{Orbit, State, mu_per_tick};
 use crate::orbits::solve::next_change;
+use crate::terrain::{Terrain, TerrainSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -32,6 +33,8 @@ pub struct Body {
     /// Its sphere of influence: within this distance only its own pull counts. The
     /// star's has no edge.
     pub soi: Option<Mm>,
+    /// Its surface.
+    pub terrain: Terrain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -120,6 +123,10 @@ impl Bodies {
     }
 
     /// The bodies that go around one.
+    pub(crate) fn set_terrain(&mut self, id: BodyId, terrain: Terrain) {
+        self.0[id.index()].terrain = terrain;
+    }
+
     pub fn moons_of(&self, id: BodyId) -> impl Iterator<Item = (BodyId, &Body)> {
         self.iter()
             .filter(move |(_, body)| body.orbit.is_some_and(|(around, _)| around == id))
@@ -278,6 +285,9 @@ pub(crate) struct RawBody {
     /// Worked out from the masses if not given.
     #[serde(default)]
     soi_km: Option<i64>,
+    /// A smooth sphere if not given.
+    #[serde(default)]
+    pub terrain: Option<TerrainSpec>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -340,13 +350,22 @@ impl RawScale {
 }
 
 /// An error comes with the position of the body it is about.
-pub(crate) fn resolve(raw: Vec<RawBody>, scale: &RawScale) -> Result<Bodies, (usize, String)> {
+/// The terrain of each body as written, if given.
+type Specs = Vec<Option<TerrainSpec>>;
+
+/// The terrains are left smooth, for the caller to make from the specs.
+pub(crate) fn resolve(
+    raw: Vec<RawBody>,
+    scale: &RawScale,
+) -> Result<(Bodies, Specs), (usize, String)> {
     let mut bodies = Bodies::default();
-    for (i, raw) in raw.into_iter().enumerate() {
+    let mut specs = Vec::new();
+    for (i, mut raw) in raw.into_iter().enumerate() {
+        specs.push(raw.terrain.take());
         let body = resolve_one(raw, scale, &bodies).map_err(|e| (i, e))?;
         bodies.0.push(body);
     }
-    Ok(bodies)
+    Ok((bodies, specs))
 }
 
 fn resolve_one(raw: RawBody, scale: &RawScale, bodies: &Bodies) -> Result<Body, String> {
@@ -373,6 +392,7 @@ fn resolve_one(raw: RawBody, scale: &RawScale, bodies: &Bodies) -> Result<Body, 
         RawDay::Seconds(0) => return Err("a day must take some time".into()),
         RawDay::Seconds(seconds) => Spin::Period(seconds_to_ticks(&seconds.to_string())?),
     };
+    let id = BodyId(bodies.0.len() as u16);
     let mut body = Body {
         name: raw.name,
         radius: radius.to_mm(),
@@ -380,6 +400,7 @@ fn resolve_one(raw: RawBody, scale: &RawScale, bodies: &Bodies) -> Result<Body, 
         orbit: None,
         spin,
         soi: None,
+        terrain: Terrain::flat(id, radius.to_mm()),
     };
     let Some(orbit) = raw.orbit else {
         return match raw.soi_km {

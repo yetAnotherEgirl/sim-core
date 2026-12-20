@@ -5,4 +5,4 @@ edition = "2024"
 
 [dependencies]
 ron = "0.12"
-sim = { path = "../sim" }
+sim = { path = "../sim", features = ["profile"] }

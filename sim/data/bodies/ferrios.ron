@@ -1,0 +1,25 @@
+(
+    id: 5,
+    radius_km: 800,
+    pull: SurfaceGravity(24525),
+    orbit: Some((around: "fornax", radius_km: 733000)),
+    day: Seconds(5400),
+    terrain: Some((
+        seed: 5,
+        rules: Ferrios,
+        region_m: Some(200000),
+        relief: [
+            Hills(wavelength_m: 400000, octaves: 9, height_m: 1200),
+            Canyons(wavelength_m: 150000, depth_m: 2500, width_permille: 60,
+                mask: Noise(wavelength_m: 600000, coverage_permille: 400)),
+            Mountains(wavelength_m: 100000, octaves: 5, height_m: 2000,
+                mask: Noise(wavelength_m: 500000, coverage_permille: 200)),
+        ],
+        maps: [
+            // Cold enough at the poles for ice caps.
+            (name: "temperature", seed: 1, noise: 15, wavelength_deg: 20,
+                base: Latitude([(-90, 0), (-70, 35), (-55, 90), (0, 200), (55, 90), (70, 35), (90, 0)])),
+        ],
+        deposits: Some((ores: [("iron_ore", 3), ("copper_ore", 1)], spacing_m: 150, coverage_permille: 500)),
+    )),
+)

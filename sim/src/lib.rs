@@ -32,6 +32,9 @@
 //!   pads, with flight plans run in advance; their rings, and docking.
 //! - [`physics`]: crates and robots in bubbles, felt gravity, and rapier, the only place
 //!   with floats.
+//! - `pool`: worker threads for work that is only a cache (flight plans), shared by
+//!   every world, a fixed number however many jobs.
+//! - [`terrain`]: the surface of each body: height, biomes, liquids and ore deposits.
 //! - [`maths_types`]: exact numbers, vectors, rotations and ticks.
 //! - [`data`]: items, recipes, belt tiers and bodies, read from files.
 
@@ -41,7 +44,9 @@ pub mod maths_types;
 pub mod objects;
 pub mod orbits;
 pub mod physics;
+mod pool;
 pub mod ships;
+pub mod terrain;
 pub mod world;
 
 pub use data::{BeltTierId, GameData, ItemId, RecipeId};
@@ -54,7 +59,8 @@ pub use orbits::watch::{Watch, WatchId};
 pub use physics::{Bubble, Kind, ThingId};
 pub use ships::design::{Block, Design, DriveMode, Part};
 pub use ships::{Cargo, Ship, ShipId, Stop};
-pub use world::command::{Command, Outcome, PlayerId, Rejection, Stamped};
+pub use world::command::{Command, CommandLog, Outcome, PlayerId, Rejection, Stamped};
 pub use world::layout::{Cell, GridId, Placement, Rotation};
 pub use world::notice::{About, Notice};
+pub use world::profile::{Profile, Span};
 pub use world::{IslandInfo, Tier, World, WorldState};

@@ -1,6 +1,6 @@
 //! Player commands: the only way anything outside the core changes the world.
 
-use crate::data::{BeltTierId, BuildingKind, ItemId, RecipeId};
+use crate::data::{BeltTierId, BuildingKind, GameData, ItemId, RecipeId};
 use crate::maths_types::fx::Mm;
 use crate::maths_types::real::{Angle, Pos};
 use crate::maths_types::time::Tick;
@@ -9,6 +9,7 @@ use crate::orbits::bodies::BodyId;
 use crate::orbits::watch::{Watch, WatchId};
 use crate::physics::{Bubble, Kind, ThingId};
 use crate::ships::design::{Design, DriveMode};
+use crate::ships::insertion::OrbitTarget;
 use crate::ships::{ShipId, Stop};
 use crate::world::layout::{Cell, GridId, Placement, Rotation};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,14 @@ pub enum Command {
     RemoveThing {
         thing: ThingId,
     },
+    /// Flies into a circular orbit around a body of the same planet's system, from
+    /// wherever it is, and stays there, on rails. It leaves its route. Planned for at
+    /// most `cruise` mm/s² besides holding up against gravity, as for a route.
+    SetOrbit {
+        ship: ShipId,
+        target: OrbitTarget,
+        cruise: u32,
+    },
 }
 
 impl Command {
@@ -162,7 +171,8 @@ impl Command {
             | Self::TakeControl { ship }
             | Self::ReleaseControl { ship }
             | Self::Steer { ship, .. }
-            | Self::SetSpin { ship, .. } => Some(ship),
+            | Self::SetSpin { ship, .. }
+            | Self::SetOrbit { ship, .. } => Some(ship),
             _ => None,
         }
     }
@@ -176,6 +186,47 @@ pub struct Stamped {
     /// Order within this player's commands for this tick.
     pub seq: u32,
     pub cmd: Command,
+}
+
+/// What the game saves for the `headless` tool to play again: the commands sent, and
+/// the terrain seed of the world they were sent to (see
+/// [`GameData::with_terrain_seed`]). With seed 0 it is written as only the list of
+/// commands, as logs were before there were seeds, and such a list reads as seed 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandLog {
+    #[serde(default)]
+    pub terrain_seed: u64,
+    pub commands: Vec<Stamped>,
+}
+
+impl CommandLog {
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        match ron::from_str::<Vec<Stamped>>(text) {
+            Ok(commands) => Ok(Self {
+                terrain_seed: 0,
+                commands,
+            }),
+            Err(list) => ron::from_str(text).map_err(|log| match text.contains("commands") {
+                true => log.to_string(),
+                false => list.to_string(),
+            }),
+        }
+    }
+
+    pub fn to_ron(&self) -> Result<String, String> {
+        let config = ron::ser::PrettyConfig::default();
+        match self.terrain_seed {
+            0 => ron::ser::to_string_pretty(&self.commands, config),
+            _ => ron::ser::to_string_pretty(self, config),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// The built-in game data with this log's terrain seed.
+    pub fn data(&self) -> GameData {
+        GameData::built_in().with_terrain_seed(self.terrain_seed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +277,20 @@ pub enum Rejection {
     BadPlace,
     NoRing,
     NotARobot,
+    /// Nothing can stand there: a star or a gas giant.
+    NoGround,
+    /// The ground there is under a sea or a lake.
+    UnderLiquid,
+    /// No ore deposit under a mining drill, or not one of what its recipe mines.
+    NoDeposit,
+    /// No orbit there: around the star, below the highest ground, or not well inside
+    /// the body's sphere of influence.
+    BadOrbit,
+    /// Around a body of another planet's system, or more than the ship's propellant or
+    /// drive can do.
+    OutOfReach,
+    /// Every way tried would hit a body.
+    NoClearWay,
 }
 
 /// What happened to a command when its tick came.
@@ -236,4 +301,36 @@ pub struct Outcome {
     pub seq: u32,
     /// The created entity, for commands that create one.
     pub result: Result<Option<EntityId>, Rejection>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logs_keep_their_seed() {
+        let stamped = Stamped {
+            tick: 3,
+            player: PlayerId(0),
+            seq: 1,
+            cmd: Command::PlaceBuilding {
+                kind: BuildingKind::Furnace,
+            },
+        };
+        for terrain_seed in [0, 77] {
+            let log = CommandLog {
+                terrain_seed,
+                commands: vec![stamped.clone()],
+            };
+            let text = log.to_ron().unwrap();
+            assert_eq!(text.contains("terrain_seed"), terrain_seed != 0);
+            assert_eq!(CommandLog::from_ron(&text).unwrap(), log);
+        }
+        // As logs were before: only the list.
+        let old = "[(tick: 3, player: (0), seq: 1, cmd: PlaceBuilding(kind: Furnace))]";
+        let log = CommandLog::from_ron(old).unwrap();
+        assert_eq!((log.terrain_seed, log.commands), (0, vec![stamped]));
+        assert!(CommandLog::from_ron("[(tick: 3)]").is_err());
+        assert!(CommandLog::from_ron("(terrain_seed: 1, commands: [3])").is_err());
+    }
 }

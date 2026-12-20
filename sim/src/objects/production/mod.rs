@@ -15,11 +15,37 @@ use std::collections::BTreeSet;
 /// How many crafts' worth of items each machine slot holds.
 pub const SLOT_CRAFTS: u32 = 2;
 
+/// What a machine is set to make.
+///
+/// Only append: the first two variants encode exactly as the
+/// `Option<RecipeId>` this used to be, so states without picked recipes keep
+/// their hashes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Choice {
+    /// Nothing yet. A machine that [picks its own](BuildingKind::picks_recipe)
+    /// takes the first item it is given that it has a recipe for.
+    None,
+    /// Set by `SetRecipe`. Kept until another is set.
+    Set(RecipeId),
+    /// Picked by the machine itself from the item it was given. Kept while it
+    /// holds or makes anything; once empty again it is back to `None`.
+    Picked(RecipeId),
+}
+
+impl Choice {
+    pub fn id(self) -> Option<RecipeId> {
+        match self {
+            Self::None => None,
+            Self::Set(id) | Self::Picked(id) => Some(id),
+        }
+    }
+}
+
 /// Runs one recipe over and over. Port N uses the recipe's Nth input or output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     pub kind: BuildingKind,
-    pub recipe: Option<RecipeId>,
+    pub recipe: Choice,
     /// Items held for each recipe input.
     pub inputs: Vec<u32>,
     /// Items held for each recipe output.
@@ -41,7 +67,7 @@ impl Machine {
     pub(super) fn new(kind: BuildingKind) -> Self {
         Self {
             kind,
-            recipe: None,
+            recipe: Choice::None,
             inputs: Vec::new(),
             outputs: Vec::new(),
             craft_done: None,
@@ -54,7 +80,11 @@ impl Machine {
     /// is a wait, so neither should flicker in the UI.
     pub fn status(&self, now: Tick, data: &GameData) -> MachineStatus {
         let Some(recipe) = self.recipe(data) else {
-            return MachineStatus::NoRecipe;
+            return if self.picks() {
+                MachineStatus::WaitingForInput
+            } else {
+                MachineStatus::NoRecipe
+            };
         };
         match self.craft_done {
             Some(done) if done <= now && !self.has_room(recipe) => MachineStatus::OutputFull,
@@ -64,23 +94,52 @@ impl Machine {
     }
 
     fn recipe<'a>(&self, data: &'a GameData) -> Option<&'a Recipe> {
-        data.recipe(self.recipe?)
+        data.recipe(self.recipe.id()?)
     }
 
+    /// Whether it picks its recipe by what it is given, rather than being set.
+    fn picks(&self) -> bool {
+        self.kind.picks_recipe() && !matches!(self.recipe, Choice::Set(_))
+    }
+
+    /// Sets the recipe. If it is the one already running, keeps what it holds.
     pub(super) fn set_recipe(&mut self, id: RecipeId, data: &GameData) {
-        if self.recipe == Some(id) {
+        if self.recipe.id() == Some(id) {
+            self.recipe = Choice::Set(id);
             return;
         }
+        self.start_recipe(Choice::Set(id), data);
+    }
+
+    /// Empties it and sets up its slots for `choice`.
+    fn start_recipe(&mut self, choice: Choice, data: &GameData) {
+        let Some(id) = choice.id() else {
+            *self = Self::new(self.kind);
+            return;
+        };
         let Some(recipe) = data.recipe(id) else {
             debug_assert!(false, "unknown recipe {id:?}");
             return;
         };
         *self = Self {
-            recipe: Some(id),
+            recipe: choice,
             inputs: vec![0; recipe.inputs.len()],
             outputs: vec![0; recipe.outputs.len()],
             ..Self::new(self.kind)
         };
+    }
+
+    /// A picked recipe is let go of as soon as nothing is held or made.
+    fn forget_if_empty(&mut self) {
+        let empty = self.craft_done.is_none()
+            && self
+                .inputs
+                .iter()
+                .chain(&self.outputs)
+                .all(|&held| held == 0);
+        if empty && matches!(self.recipe, Choice::Picked(_)) {
+            *self = Self::new(self.kind);
+        }
     }
 
     fn has_inputs(&self, recipe: &Recipe) -> bool {
@@ -132,8 +191,10 @@ impl Object for Machine {
             }
         }
         // Finishing and starting both change this, and so does doing both,
-        // because a craft takes at least a tick.
-        self.craft_done != before
+        // because a craft takes at least a tick. Only finishing can empty it.
+        let changed = self.craft_done != before;
+        self.forget_if_empty();
+        changed
     }
 
     /// A craft that is overdue is waiting for room, not for time.
@@ -148,6 +209,9 @@ impl Object for Machine {
     }
 
     fn accepts(&self, port: u8, item: ItemId, _now: Tick, data: &GameData) -> bool {
+        if self.recipe == Choice::None && self.picks() {
+            return port == 0 && data.recipe_for_input(self.kind, item).is_some();
+        }
         let port = usize::from(port);
         self.recipe(data)
             .and_then(|recipe| recipe.inputs.get(port))
@@ -157,10 +221,16 @@ impl Object for Machine {
     fn take(&mut self, port: u8, now: Tick, data: &GameData) -> Option<ItemId> {
         let item = self.offers(port, now, data)?;
         self.outputs[usize::from(port)] -= 1;
+        self.forget_if_empty();
         Some(item)
     }
 
-    fn put(&mut self, port: u8, _item: ItemId, _now: Tick, _data: &GameData) {
+    fn put(&mut self, port: u8, item: ItemId, _now: Tick, data: &GameData) {
+        if self.recipe == Choice::None
+            && let Some(id) = data.recipe_for_input(self.kind, item)
+        {
+            self.start_recipe(Choice::Picked(id), data);
+        }
         self.inputs[usize::from(port)] += 1;
     }
 
@@ -196,8 +266,12 @@ impl Object for Machine {
         true
     }
 
-    /// What its slots hold, and then as fast as it crafts.
+    /// What its slots hold, and then as fast as it crafts. One that picks its
+    /// recipe may change to another, faster one, so nothing is known.
     fn flow_bound(&self, port: u8, is_output: bool, data: &GameData) -> Bound {
+        if self.picks() {
+            return Bound::Unknown;
+        }
         let Some(recipe) = self.recipe(data) else {
             return Bound::Limit(Limit {
                 count: 0,
@@ -227,6 +301,18 @@ impl Object for Machine {
 
     fn passes_items_on(&self) -> bool {
         false
+    }
+
+    /// One that picks its recipe makes whatever its recipe for the item makes.
+    fn made_from(&self, item: ItemId, data: &GameData) -> Vec<ItemId> {
+        if !self.picks() {
+            return Vec::new();
+        }
+        let recipe = data
+            .recipe_for_input(self.kind, item)
+            .and_then(|id| data.recipe(id));
+        let outputs = recipe.into_iter().flat_map(|recipe| &recipe.outputs);
+        outputs.map(|stack| stack.item).collect()
     }
 }
 

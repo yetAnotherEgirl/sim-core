@@ -24,7 +24,7 @@ pub use logistics::belt::Belt;
 pub use logistics::merger::Merger;
 pub use logistics::splitter::Splitter;
 pub use logistics::storage::Storage;
-pub use production::Machine;
+pub use production::{Choice, Machine};
 
 use crate::data::{GameData, ItemId, RecipeId};
 use crate::jump::cycle::{Bound, Skip};
@@ -79,6 +79,15 @@ impl BuildingKind {
     /// Mining drills have to reach the ground. Everything else can stand on either.
     pub fn fits_on_foundations(self) -> bool {
         self != Self::MiningDrill
+    }
+
+    /// Whether, unless a recipe is set, it picks one by the first item it is
+    /// given. Of the recipes made in it, those with that as their only input.
+    pub fn picks_recipe(self) -> bool {
+        match self {
+            Self::Furnace => furnace::PICKS_RECIPE,
+            _ => false,
+        }
     }
 
     /// Whether the building runs recipes.
@@ -256,6 +265,13 @@ pub(crate) trait Object: PartialEq + Sized {
     fn may_leave(&self, _port: u8, _item: ItemId, _linked: impl Fn(u8) -> bool) -> bool {
         true
     }
+
+    /// For one that doesn't [pass items on](Self::passes_items_on): the kinds,
+    /// besides its [`kinds`](Self::kinds), that may come out once `item` is
+    /// put in.
+    fn made_from(&self, _item: ItemId, _data: &GameData) -> Vec<ItemId> {
+        Vec::new()
+    }
 }
 
 /// Any object in the world.
@@ -327,6 +343,7 @@ impl Entity {
     }
 
     /// Sets a machine's recipe, discarding what it holds if the recipe changes.
+    /// One that picked this recipe itself keeps it from then on.
     /// The caller checks that this is a machine and that the recipe is made in it.
     pub fn set_recipe(&mut self, id: RecipeId, data: &GameData) {
         match self {
@@ -444,6 +461,11 @@ impl Entity {
         with!(self, o => o.passes_items_on())
     }
 
+    /// See [`Object::made_from`].
+    pub(crate) fn made_from(&self, item: ItemId, data: &GameData) -> Vec<ItemId> {
+        with!(self, o => o.made_from(item, data))
+    }
+
     /// See [`Object::may_leave`].
     pub(crate) fn may_leave(&self, port: u8, item: ItemId, linked: impl Fn(u8) -> bool) -> bool {
         with!(self, o => o.may_leave(port, item, linked))
@@ -478,14 +500,15 @@ mod tests {
         let kinds: Vec<_> = all_kinds().collect();
         let building = (
             prop::sample::select(kinds),
-            0..4u16,
+            0..6u16,
             [item(), item(), item()],
         );
         let building = building.prop_map(|(kind, recipe, filters)| {
             let data = contract_data();
             let mut entity = Entity::new(kind);
             if kind.is_machine() {
-                // Recipe 3 doesn't exist, leaving the machine without one.
+                // Recipe 5 doesn't exist, leaving the machine without one, so a
+                // furnace picks its own.
                 if data.recipe(RecipeId(recipe)).is_some() {
                     entity.set_recipe(RecipeId(recipe), &data);
                 }
@@ -511,6 +534,8 @@ mod tests {
                     (name: "mine", made_in: Crafter, seconds: "0.05", inputs: [], outputs: [("a", 1)]),
                     (name: "press", made_in: Crafter, seconds: "0.1", inputs: [("a", 3)], outputs: [("b", 2)]),
                     (name: "join", made_in: Crafter, seconds: "0.2", inputs: [("a", 1), ("b", 2)], outputs: [("c", 1)]),
+                    (name: "smelt", made_in: Furnace, seconds: "0.1", inputs: [("a", 2)], outputs: [("b", 1)]),
+                    (name: "burn", made_in: Furnace, seconds: "0.05", inputs: [("c", 1)], outputs: []),
                 ],
                 belt_tiers: [
                     (name: "1", items_per_minute: 3600),

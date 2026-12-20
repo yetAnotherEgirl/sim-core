@@ -1,0 +1,32 @@
+(
+    id: 4,
+    radius_km: 560,
+    pull: SurfaceGravity(7848),
+    orbit: Some((around: "fornax", radius_km: 290000)),
+    // -x always faces fornax.
+    day: Locked,
+    terrain: Some((
+        seed: 4,
+        rules: Bifron,
+        // Molten rock fills the sun point.
+        lava_m: Some(-300),
+        relief: [
+            Hills(wavelength_m: 300000, octaves: 8, height_m: 900),
+            Mountains(wavelength_m: 60000, octaves: 5, height_m: 1500,
+                mask: Noise(wavelength_m: 400000, coverage_permille: 200)),
+            Craters(size_m: 30000, layers: 3, coverage_permille: 150, depth_permille: 120),
+            Basin(toward: (-1, 0, 0), inner_deg: 15, outer_deg: 25, floor_m: -400),
+        ],
+        maps: [
+            // From the angle to the point under fornax.
+            (name: "temperature", seed: 1, noise: 10, wavelength_deg: 20,
+                base: FromPoint((-1, 0, 0), [(0, 255), (15, 245), (25, 215), (70, 175), (85, 135),
+                    (100, 90), (115, 70), (160, 35), (170, 20), (180, 5)])),
+            // The wind blows from the hot side to the cold, and water freezes out of it
+            // past the twilight.
+            (name: "humidity", seed: 2, noise: 30, wavelength_deg: 25,
+                base: FromPoint((-1, 0, 0), [(0, 20), (60, 60), (90, 200), (120, 170), (160, 60), (180, 20)])),
+        ],
+        deposits: Some((ores: [("iron_ore", 1), ("copper_ore", 1)], spacing_m: 150, coverage_permille: 500)),
+    )),
+)

@@ -16,9 +16,12 @@
 //! - `solver`: one tick of rapier, from integers to integers.
 //! - `bubble`: the frames and the solid things of each kind of bubble, and the commands
 //!   about what is in them.
+//! - `ground`: the terrain under a ground bubble as heightfields, and floating and
+//!   swimming in its liquids.
 
 pub(crate) mod bubble;
 pub mod felt;
+mod ground;
 mod solver;
 
 use crate::maths_types::real::{Angle, Pos, Real, Vec3};
@@ -99,6 +102,17 @@ pub(crate) struct Solid {
     pub turn: [i64; 4],
 }
 
+/// Ground as heights on a grid of square cells, centred on `centre`, with `cells`
+/// cells along x and z, each `cell` across. Heights are of every corner, a row of x
+/// for each z in turn, from the lowest x and z. All in µm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Field {
+    pub centre: [i64; 3],
+    pub cell: i64,
+    pub cells: [usize; 2],
+    pub heights: Vec<i64>,
+}
+
 /// Something that physics moves for a tick.
 #[derive(Clone, Debug)]
 pub(crate) struct Mover {
@@ -121,9 +135,9 @@ pub(crate) struct Moved {
     pub grounded: bool,
 }
 
-/// Moves on by a tick, among solids that don't move.
-pub(crate) fn step(solids: &[Solid], movers: &[Mover]) -> Vec<Moved> {
-    solver::step(solids, movers)
+/// Moves on by a tick, among solids and ground that don't move.
+pub(crate) fn step(solids: &[Solid], fields: &[Field], movers: &[Mover]) -> Vec<Moved> {
+    solver::step(solids, fields, movers)
 }
 
 /// Assigned in the order things are made, and never reused.

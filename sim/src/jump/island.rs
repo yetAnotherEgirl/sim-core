@@ -548,7 +548,8 @@ fn flow_limit(nodes: &[Node], node: &Node, side: Side, ctx: &Ctx, depth: u32) ->
 }
 
 /// Follows items along the links to find every kind that can ever arrive at
-/// each storage whose In side is in the island.
+/// each storage whose In side is in the island, including what machines that
+/// pick their recipe may make of them.
 fn arriving_kinds(nodes: &[Node], ctx: &Ctx) -> BTreeMap<EntityId, BTreeSet<ItemId>> {
     let entity = |node: usize| &ctx.entities[nodes[node].id];
     let mut passing: Vec<BTreeSet<ItemId>> = (nodes.iter())
@@ -561,12 +562,16 @@ fn arriving_kinds(nodes: &[Node], ctx: &Ctx) -> BTreeMap<EntityId, BTreeSet<Item
         for (port, to) in (0..).zip(outs) {
             let Some((to, _)) = *to else { continue };
             let to = to as usize;
-            if !entity(to).passes_items_on() {
-                continue;
-            }
-            let leaving: Vec<ItemId> = (passing[i].iter().copied())
-                .filter(|&item| entity(i).may_leave(port, item, linked))
-                .collect();
+            let leaving = (passing[i].iter().copied())
+                .filter(|&item| entity(i).may_leave(port, item, linked));
+            let leaving: Vec<ItemId> = if entity(to).passes_items_on() {
+                leaving.collect()
+            } else {
+                // A machine may make something else of them.
+                leaving
+                    .flat_map(|item| entity(to).made_from(item, ctx.data))
+                    .collect()
+            };
             let before = passing[to].len();
             passing[to].extend(leaving);
             if passing[to].len() > before {

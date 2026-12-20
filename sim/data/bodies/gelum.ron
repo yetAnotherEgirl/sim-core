@@ -1,0 +1,29 @@
+(
+    id: 8,
+    radius_km: 160,
+    pull: SurfaceGravity(1275),
+    orbit: Some((around: "indignor", radius_km: 32900)),
+    day: Locked,
+    terrain: Some((
+        seed: 8,
+        rules: Gelum,
+        relief: [
+            Hills(wavelength_m: 80000, octaves: 6, height_m: 200),
+            // Ridges where the shell is thickest.
+            Mountains(wavelength_m: 15000, octaves: 4, height_m: 400,
+                mask: Map(name: "ice_thickness", from: 140, to: 200)),
+            // Cracks all over.
+            Canyons(wavelength_m: 8000, depth_m: 60, width_permille: 20, mask: Everywhere),
+            Craters(size_m: 20000, layers: 2, coverage_permille: 100, depth_permille: 100),
+        ],
+        maps: [
+            (name: "ice_thickness", seed: 1, noise: 100, wavelength_deg: 35, base: Flat(130)),
+            // Vents on the floor of the ocean below.
+            (name: "vents", seed: 2, noise: 140, wavelength_deg: 20, base: Flat(120)),
+        ],
+        deposits: Some((ores: [("iron_ore", 1), ("copper_ore", 1)], spacing_m: 150, coverage_permille: 500)),
+        // The previous cycle's furthest base, on the far side from indignor.
+        flat_spots: [(at: (1, 0, 0), radius_m: 1500, height_m: 0)],
+        spots: [(biome: "frozen base", at: (1, 0, 0), radius_m: 1500)],
+    )),
+)

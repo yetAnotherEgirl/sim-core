@@ -6,4 +6,35 @@
     day: Seconds(7200),
     // Raised so that the SOI of pulvaris fits inside.
     soi_km: Some(4000),
+    terrain: Some((
+        seed: 1,
+        rules: Solum,
+        sea_m: Some(-60),
+        relief: [
+            // Continents and ocean basins, down to rolling ground.
+            Hills(wavelength_m: 400000, octaves: 10, height_m: 1500, offset_m: 100),
+            Mountains(wavelength_m: 80000, octaves: 6, height_m: 3500,
+                mask: Noise(wavelength_m: 500000, coverage_permille: 250)),
+            // Flat lowlands for plains.
+            Flatten(below_m: 300, permille: 300),
+        ],
+        maps: [
+            (name: "temperature", seed: 1, noise: 25, wavelength_deg: 25,
+                base: Latitude([(-90, 10), (-60, 60), (0, 220), (60, 60), (90, 10)])),
+            (name: "humidity", seed: 2, noise: 90, wavelength_deg: 30, base: Flat(128)),
+        ],
+        deposits: Some((
+            ores: [("iron_ore", 3), ("copper_ore", 2)],
+            spacing_m: 150,
+            coverage_permille: 500,
+            // Where players start, and the command logs build.
+            fixed: [
+                (at: (640000000, 0, 0), radius_m: 40, ore: "iron_ore"),
+                (at: (640000000, 0, -70000), radius_m: 25, ore: "copper_ore"),
+            ],
+        )),
+        // Where players start: flat open plains on the equator.
+        flat_spots: [(at: (640000000, 0, 0), radius_m: 3000, height_m: 0)],
+        spots: [(biome: "plains", at: (640000000, 0, 0), radius_m: 3000)],
+    )),
 )

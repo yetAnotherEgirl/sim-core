@@ -2,6 +2,7 @@
 //! is loose in it, and the commands about crates and robots.
 
 use super::felt::FrameMotion;
+use super::ground::{self, Ground};
 use super::{Bubble, Kind, Mover, Rigid, Solid, Thing, ThingId, Walk, micro_per_second, step};
 use crate::data::GameData;
 use crate::maths_types::real::{Angle, Pos, Real, Vec3};
@@ -81,6 +82,23 @@ pub fn ground_frame(bodies: &Bodies, body: BodyId, origin: Pos, heading: Angle) 
 }
 
 /// Where the middle of a ring is from the ship's origin, in mm along its axis.
+impl Ship {
+    /// The origin and axes of a ring's bubble, for the ship at `at`, turned by `turn`.
+    pub fn ring_place(
+        &self,
+        ring: usize,
+        at: Vec3,
+        turn: Quat,
+        now: Tick,
+        data: &ShipData,
+    ) -> Option<(Vec3, Quat)> {
+        let height = ring_height(self, ring, data)?;
+        let (angle, _) = self.spins.get(ring)?.at(now);
+        let origin = at + turn.rotate(Vec3::Y * height);
+        Some((origin, turn * Quat::around(Vec3::Y, angle)))
+    }
+}
+
 fn ring_height(ship: &Ship, ring: usize, data: &ShipData) -> Option<Real> {
     let ring = ship.design.rings.get(ring)?;
     let side = Real::from_int(data.block_mm);
@@ -211,11 +229,8 @@ impl WorldState {
             }
             Bubble::Ring { ship, ring } => {
                 let ship = self.ships.get(ship)?;
-                let height = ring_height(ship, usize::from(ring), data.ships()?)?;
                 let (at, turn) = ship.locate(bodies, now);
-                let (angle, _) = ship.spins.get(usize::from(ring))?.at(now);
-                let origin = at + turn.rotate(Vec3::Y * height);
-                Some((origin, turn * Quat::around(Vec3::Y, angle)))
+                ship.ring_place(usize::from(ring), at, turn, now, data.ships()?)
             }
         }
     }
@@ -239,17 +254,7 @@ impl WorldState {
                 let Some(frame) = ground_frame(data.bodies(), body, origin, heading) else {
                     return solids;
                 };
-                // The ground, flat in a bubble this small.
-                let floor = Vec3::new(
-                    Real::from_int(2_000_000),
-                    Real::from_int(1000),
-                    Real::from_int(2_000_000),
-                );
-                solids.push(solid(
-                    Vec3::Y * Real::from_int(-1000),
-                    floor,
-                    Quat::IDENTITY,
-                ));
+                // The ground itself is a heightfield: see `ground`.
                 let back = Quat::from_axes(frame.x, frame.y, frame.z).conjugate();
                 let close = |centre: Vec3| {
                     let at = micro(centre);
@@ -321,15 +326,42 @@ impl WorldState {
         };
         let rigids: Vec<Rigid> = things.iter().map(|t| t.rigid).collect();
         let solids = self.solids(bubble, &rigids, data);
+        let ground = match bubble {
+            Bubble::Ground {
+                body,
+                origin,
+                heading,
+            } => ground_frame(data.bodies(), body, origin, heading)
+                .zip(data.terrain(body))
+                .map(|(frame, terrain)| Ground::near(terrain, &frame, bubble, &rigids)),
+            Bubble::Ring { .. } => None,
+        };
+        let fields = ground.as_ref().map_or(vec![], Ground::fields);
         let mut movers = Vec::with_capacity(things.len());
+        let mut balanced = Vec::with_capacity(things.len());
         for thing in &mut things {
             let (at, vel) = (thing.rigid.pos(), thing.rigid.velocity());
             // At the middle of the tick, as far as can be told before it: what depends on
             // speed, such as Coriolis, is then right to the second order.
             let start = motion.felt(at, vel);
             let felt = motion.felt(at + vel * Real::HALF, vel + start * Real::HALF);
-            let mut push = Vec3::default();
-            if thing.kind == Kind::Robot && !felt.length().is_zero() {
+            let liquid = ground.as_ref().and_then(|g| g.liquid(thing.rigid.at));
+            let (under, floating) = liquid.map_or((Real::ZERO, Vec3::default()), |liquid| {
+                ground::float(thing.kind, &thing.rigid, felt, liquid)
+            });
+            // Floating still: held up as much as it is pulled down.
+            let net = felt + floating + thing.rigid.velocity() * (under * Real::from_ratio(1, 30));
+            balanced.push(!under.is_zero() && net.length() * Real::from_int(20) < felt.length());
+            let mut push = floating;
+            // Swimming only when told to: otherwise it floats.
+            let swims = under > Real::from_ratio(1, 4);
+            let idle = thing.walk == Walk::default();
+            if thing.kind == Kind::Robot && swims && !felt.length().is_zero() {
+                if !idle {
+                    let up = -felt.unit();
+                    push = push + ground::swim(thing.walk.dir, thing.walk.jump, up, vel);
+                }
+            } else if thing.kind == Kind::Robot && !felt.length().is_zero() {
                 let up = -felt.unit();
                 let [x, y, z] = thing.walk.dir.map(|c| Real::from_ratio(c.into(), 1000));
                 let dir = Vec3::new(x, y, z);
@@ -344,10 +376,11 @@ impl WorldState {
                     true => walk_push(),
                     false => walk_push() / Real::from_int(10),
                 };
-                push = match wanted.length() > most {
-                    true => wanted * (most / wanted.length()),
-                    false => wanted,
-                };
+                push = push
+                    + match wanted.length() > most {
+                        true => wanted * (most / wanted.length()),
+                        false => wanted,
+                    };
                 if thing.walk.jump && thing.grounded {
                     thing.rigid.set_velocity(vel + up * jump_speed());
                 }
@@ -363,12 +396,12 @@ impl WorldState {
                 felt: micro_per_second(felt, 3_600_000),
             });
         }
-        let moved = step(&solids, &movers);
-        for ((id, thing), moved) in ids.iter().zip(things).zip(moved) {
+        let moved = step(&solids, &fields, &movers);
+        for (((id, thing), moved), balanced) in ids.iter().zip(things).zip(moved).zip(balanced) {
             let rigid = moved.rigid;
             let slow = rigid.vel.iter().all(|v| v.abs() <= REST_SPEED)
                 && rigid.spin.iter().all(|w| w.abs() <= REST_SPIN);
-            let rests = moved.grounded && slow && thing.walk == Walk::default();
+            let rests = (moved.grounded || balanced) && slow && thing.walk == Walk::default();
             let creeps = (0..3).all(|i| (rigid.at[i] - thing.rigid.at[i]).abs() <= CREEP)
                 && (0..4).all(|i| (rigid.turn[i] - thing.rigid.turn[i]).abs() <= CREEP_TURN);
             let rigid = match (rests, creeps) {
@@ -408,7 +441,13 @@ impl WorldState {
                         body,
                         origin,
                         heading,
-                    } => ground_frame(data.bodies(), body, origin, heading).is_some(),
+                    } => {
+                        let has_ground = data.terrain(body).is_some_and(|t| t.has_ground());
+                        if !has_ground && data.bodies().get(body).is_some() {
+                            return Err(Rejection::NoGround);
+                        }
+                        ground_frame(data.bodies(), body, origin, heading).is_some()
+                    }
                     Bubble::Ring { ship, ring } => self
                         .ships
                         .get(ship)

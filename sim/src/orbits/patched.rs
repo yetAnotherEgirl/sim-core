@@ -5,7 +5,8 @@
 //! Positions here are relative to the centre of a body, along the axes of the still
 //! frame, which don't turn.
 
-use crate::maths_types::real::Real;
+use crate::maths_types::fx::Mm;
+use crate::maths_types::real::{Real, Vec3};
 use crate::maths_types::time::Tick;
 use crate::orbits::bodies::{Bodies, BodyId};
 use crate::orbits::orbit::{Conic, State};
@@ -58,11 +59,37 @@ pub fn switch(bodies: &Bodies, frame: BodyId, state: State, tick: Tick) -> Optio
     None
 }
 
-/// Whether something at `pos` relative to a body is below its surface.
-pub fn is_underground(bodies: &Bodies, frame: BodyId, state: &State) -> bool {
-    bodies
-        .get(frame)
-        .is_some_and(|body| state.pos.length() < Real::from(body.radius))
+/// Whether something at `pos` relative to a body is below its ground at `tick`.
+pub fn is_underground(bodies: &Bodies, frame: BodyId, state: &State, tick: Tick) -> bool {
+    let Some(body) = bodies.get(frame) else {
+        return false;
+    };
+    let distance = state.pos.length();
+    let bound = body.terrain.relief().0;
+    // Most of the time the terrain needn't be looked at.
+    if distance > Real::from(Mm(body.radius.0 + bound)) {
+        return false;
+    }
+    if distance < Real::from(Mm(body.radius.0 - bound)) {
+        return true;
+    }
+    distance
+        < Real::from(Mm(
+            body.radius.0 + ground_height(bodies, frame, state.pos, tick).0
+        ))
+}
+
+/// The height of the ground under a point relative to a body, along the axes of the
+/// still frame.
+pub fn ground_height(bodies: &Bodies, frame: BodyId, pos: Vec3, tick: Tick) -> Mm {
+    let Some(body) = bodies.get(frame) else {
+        return Mm(0);
+    };
+    let fixed = pos.turned(-bodies.facing(frame, tick)).to_pos();
+    if fixed == Default::default() {
+        return Mm(0);
+    }
+    body.terrain.height([fixed.x.0, fixed.y.0, fixed.z.0])
 }
 
 /// The first tick after `after`, up to `until`, at which something coasting on `conic`
@@ -77,7 +104,7 @@ pub fn next_crossing(
 ) -> Option<Tick> {
     let crosses = |tick| {
         let state = conic.at(tick);
-        is_underground(bodies, frame, &state) || switch(bodies, frame, state, tick).is_some()
+        is_underground(bodies, frame, &state, tick) || switch(bodies, frame, state, tick).is_some()
     };
     if crosses(after) {
         return Some(after);
@@ -89,7 +116,6 @@ pub fn next_crossing(
 mod tests {
     use super::*;
     use crate::data::GameData;
-    use crate::maths_types::real::Vec3;
     use crate::orbits::orbit::{FreeBody, gravity};
 
     /// Out of the moon's SOI on a hyperbola, found ahead of time, then seen from the
@@ -152,7 +178,12 @@ mod tests {
         };
         let down = Conic::from_state(moon.mu, falling, start).unwrap();
         let landing = next_crossing(bodies, pulvaris, &down, start, start + 1_000_000).unwrap();
-        assert!(is_underground(bodies, pulvaris, &down.at(landing)));
-        assert!(!is_underground(bodies, pulvaris, &down.at(landing - 1)));
+        assert!(is_underground(bodies, pulvaris, &down.at(landing), landing));
+        assert!(!is_underground(
+            bodies,
+            pulvaris,
+            &down.at(landing - 1),
+            landing - 1
+        ));
     }
 }

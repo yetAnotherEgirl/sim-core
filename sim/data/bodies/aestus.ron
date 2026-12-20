@@ -1,0 +1,18 @@
+(
+    id: 3,
+    radius_km: 250,
+    pull: SurfaceGravity(3924),
+    orbit: Some((around: "fornax", radius_km: 188500)),
+    // Three turns in two orbits.
+    day: Seconds(9360),
+    terrain: Some((
+        seed: 3,
+        rules: Aestus,
+        region_m: Some(120000),
+        relief: [
+            Hills(wavelength_m: 150000, octaves: 6, height_m: 800),
+            Craters(size_m: 60000, layers: 6, coverage_permille: 500, depth_permille: 100),
+        ],
+        deposits: Some((ores: [("iron_ore", 1), ("copper_ore", 1)], spacing_m: 150, coverage_permille: 500)),
+    )),
+)
