@@ -67,6 +67,28 @@ fn at(terrain: &Terrain, dir: [i64; 3]) -> (String, Sample) {
 
 /// The exit test of the milestone, as far as numbers go: every planned biome is on its
 /// world, and where the plan puts it.
+/// The great storm is where the bridge draws it (atmospheres.ron: latitude -22, longitude
+/// -150; the bridge's own test checks the angles), as wide as the storm, and nowhere else.
+#[test]
+fn the_great_storm_is_where_it_is_drawn() {
+    let indignor = terrain("indignor");
+    let spots = indignor.spots();
+    assert_eq!(spots.len(), 1);
+    let (name, middle, radius) = spots[0];
+    assert_eq!(name, "great storm");
+    assert_eq!(at(&indignor, middle).0, "great storm");
+    // Well outside it, the bands decide, and the opposite side is no storm.
+    let away = [-middle[0], -middle[1], -middle[2]];
+    assert_ne!(at(&indignor, away).0, "great storm");
+    // Its edge is at 11 degrees of its middle, 700 km on a radius of 3500 km.
+    assert_eq!(radius, 700_000_000);
+    let hits = directions(20_000)
+        .filter(|d| at(&indignor, *d).0 == "great storm")
+        .count();
+    // A cap of 11 degrees is (1 - cos 11 degrees) / 2 = 0.92 % of the sphere's area.
+    assert!((140..240).contains(&hits), "{hits}");
+}
+
 #[test]
 fn every_biome_is_where_planned() {
     let data = GameData::built_in();
@@ -173,10 +195,15 @@ fn every_biome_is_where_planned() {
             matches!(s.liquid, Some((Liquid::Lava, _)))
         );
     }
-    // No ground on the star or the gas giant.
-    assert!(!terrain("fornax").has_ground() && !terrain("indignor").has_ground());
+    // No ground on the star, the gas giant, or the wormhole.
+    assert!(
+        !terrain("fornax").has_ground()
+            && !terrain("indignor").has_ground()
+            && !terrain("ianua").has_ground()
+    );
     assert!(terrain("gelum").has_ground());
     assert_eq!(terrain("indignor").height([1, 2, 3]), Mm(0));
+    assert_eq!(terrain("ianua").height([1, 2, 3]), Mm(0));
 }
 
 /// Pins the terrain: a change to any generator or figure shows here.
@@ -202,7 +229,7 @@ fn terrain_is_the_same_everywhere() {
         }
     }
     assert_eq!(
-        hash, 12_882_480_145_845_523_031,
+        hash, 6_533_810_994_516_870_647,
         "update if the change was meant"
     );
 }
@@ -351,4 +378,74 @@ fn reseeding_keeps_the_start() {
             }
         }
     }
+}
+
+/// Walking anywhere, 5 m at a time, the ground never jumps: features placed in 3D cells
+/// (craters, volcanoes) fade out as their middles leave the sphere, rather than being cut
+/// off where a point stops looking at their cell (which made walls kilometres high).
+#[test]
+fn no_cliffs() {
+    for name in [
+        "solum", "pulvaris", "aestus", "bifron", "ferrios", "fax", "gelum",
+    ] {
+        let terrain = terrain(name);
+        let r = terrain.inner.radius;
+        for start in directions(40) {
+            let s = start.map(|c| ((i128::from(c) * i128::from(r)) >> 30) as i64);
+            let along = unit([s[1], -s[0], 0]);
+            let mut last: Option<i64> = None;
+            for i in 0..2000i64 {
+                let off = i * 5_000;
+                let dir = [0, 1, 2]
+                    .map(|k| s[k] + ((i128::from(along[k]) * i128::from(off)) >> 30) as i64);
+                let h = terrain.height(dir).0;
+                if let Some(h0) = last {
+                    assert!((h - h0).abs() < 15_000, "{name} at {dir:?}: {h0} to {h}");
+                }
+                last = Some(h);
+            }
+        }
+    }
+}
+
+/// Down a steep canyon wall a quarter of a metre at a time, the ground goes down
+/// smoothly: no stairs from noise sampled too coarsely.
+#[test]
+fn no_stairs() {
+    let terrain = terrain("ferrios");
+    let s = [27_625_195i64, 779_759_237, -177_083_108];
+    let along = unit([s[1], -s[0], 0]);
+    let mut steps: Vec<i64> = vec![];
+    for i in -200..40i64 {
+        let off = i * 250;
+        let dir = [0, 1, 2].map(|k| s[k] + ((i128::from(along[k]) * i128::from(off)) >> 30) as i64);
+        steps.push(terrain.height(dir).0);
+    }
+    let rise = steps.last().unwrap() - steps[0];
+    assert!(rise > 20_000, "not on a wall: {rise} mm");
+    for w in steps.windows(2) {
+        let d = w[1] - w[0];
+        // About 0.2 m per step on this wall, never flat and never a riser.
+        assert!((1..1000).contains(&d), "{steps:?}");
+    }
+}
+
+#[test]
+fn no_lava_on_the_cold_side() {
+    let data = GameData::built_in();
+    let bifron = data.bodies().find("bifron").unwrap();
+    let terrain = data.terrain(bifron).unwrap();
+    let mut seen = 0;
+    for i in 0..40_000_i64 {
+        // Over the half facing away from fornax (+x), well past the twilight.
+        let p = [
+            (super::noise::hash(i, 1, 0, 0) % 1000) as i64 * 1_000_000 + 300_000_000,
+            (super::noise::hash(i, 2, 0, 0) % 2001) as i64 * 1_000_000 - 1_000_000_000,
+            (super::noise::hash(i, 3, 0, 0) % 2001) as i64 * 1_000_000 - 1_000_000_000,
+        ];
+        let sample = terrain.sample(p);
+        assert!(sample.liquid.is_none(), "lava at {p:?}");
+        seen += 1;
+    }
+    assert_eq!(seen, 40_000);
 }

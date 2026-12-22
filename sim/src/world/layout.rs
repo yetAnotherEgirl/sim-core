@@ -972,7 +972,9 @@ mod tests {
             let frame = Frame::on_surface(body, at, Angle::from_degrees(30)).unwrap();
             let height = Vec3::from(frame.origin).length();
             let ground = body.terrain.height([at.x.0, at.y.0, at.z.0]).0;
-            assert_eq!(height.to_int(), 640_000_000 + ground);
+            // The origin is a point in whole millimetres, so its length may be out by one.
+            let off = height.to_int() - (640_000_000 + ground);
+            assert!(off.abs() <= 1, "{off} mm at {at:?}");
             for (a, b, c) in [
                 (frame.x, frame.y, frame.z),
                 (frame.y, frame.z, frame.x),

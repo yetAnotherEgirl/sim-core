@@ -33,17 +33,26 @@ pub fn sub_seed(seed: u64, n: u64) -> u64 {
     hash(n as i64, 0x5EED, 0, seed)
 }
 
-/// 6t⁵ − 15t⁴ + 10t³, for t from 0 to [`ONE`].
+/// Fractional bits of the lattice coordinates and values inside [`perlin`]: finer than
+/// [`BITS`], so that noise of long wavelength still changes smoothly over a metre (at 16
+/// bits, a 150 km wavelength moved in steps of 2.3 m, and steep ground came out as stairs).
+pub const FINE_BITS: u32 = 32;
+/// One, in [`FINE_BITS`].
+pub const FINE: i64 = 1 << FINE_BITS;
+
+/// 6t⁵ − 15t⁴ + 10t³, for t from 0 to [`FINE`].
 #[inline]
 fn fade(t: i64) -> i64 {
-    let t3 = (((t * t) >> BITS) * t) >> BITS;
-    let inner = ((t * (t * 6 - 15 * ONE)) >> BITS) + 10 * ONE;
-    (t3 * inner) >> BITS
+    let t = i128::from(t);
+    let one = i128::from(FINE);
+    let t3 = (((t * t) >> FINE_BITS) * t) >> FINE_BITS;
+    let inner = ((t * (t * 6 - 15 * one)) >> FINE_BITS) + 10 * one;
+    ((t3 * inner) >> FINE_BITS) as i64
 }
 
 #[inline]
 fn lerp(a: i64, b: i64, t: i64) -> i64 {
-    a + (((b - a) * t) >> BITS)
+    a + ((i128::from(b - a) * i128::from(t)) >> FINE_BITS) as i64
 }
 
 /// The dot product of one of the 12 edge gradients of a cube with an offset.
@@ -65,15 +74,15 @@ fn grad(h: u64, x: i64, y: i64, z: i64) -> i64 {
     }
 }
 
-/// Gradient noise at a point in lattice coordinates, between −[`ONE`] and [`ONE`].
-/// Continuous everywhere, zero at lattice points.
+/// Gradient noise at a point in lattice coordinates with [`FINE_BITS`] fractional bits,
+/// between −[`FINE`] and [`FINE`]. Continuous everywhere, zero at lattice points.
 pub fn perlin(p: [i64; 3], seed: u64) -> i64 {
-    let [xi, yi, zi] = p.map(|c| c >> BITS);
-    let [xf, yf, zf] = p.map(|c| c & (ONE - 1));
+    let [xi, yi, zi] = p.map(|c| c >> FINE_BITS);
+    let [xf, yf, zf] = p.map(|c| c & (FINE - 1));
     let [u, v, w] = [xf, yf, zf].map(fade);
     let corner = |dx: i64, dy: i64, dz: i64| {
         let h = hash(xi + dx, yi + dy, zi + dz, seed);
-        grad(h, xf - dx * ONE, yf - dy * ONE, zf - dz * ONE)
+        grad(h, xf - dx * FINE, yf - dy * FINE, zf - dz * FINE)
     };
     let x00 = lerp(corner(0, 0, 0), corner(1, 0, 0), u);
     let x10 = lerp(corner(0, 1, 0), corner(1, 1, 0), u);
@@ -81,7 +90,14 @@ pub fn perlin(p: [i64; 3], seed: u64) -> i64 {
     let x11 = lerp(corner(0, 1, 1), corner(1, 1, 1), u);
     let y0 = lerp(x00, x10, v);
     let y1 = lerp(x01, x11, v);
-    lerp(y0, y1, w).clamp(-ONE, ONE)
+    lerp(y0, y1, w).clamp(-FINE, FINE)
+}
+
+/// Lattice coordinates of a point in mm with [`FINE_BITS`] fractional bits, for the
+/// `scale` of [`lattice`].
+#[inline]
+pub fn fine_lattice(p: [i64; 3], scale: i64) -> [i64; 3] {
+    p.map(|c| ((i128::from(c) * i128::from(scale)) >> (32 + BITS - FINE_BITS)) as i64)
 }
 
 /// Lattice coordinates of a point in mm, for a wavelength given as `scale` =
@@ -123,11 +139,17 @@ impl Fbm {
 
     /// At a point in mm.
     pub fn at(&self, p: [i64; 3]) -> i64 {
-        let mut sum = 0;
+        self.fine(p) >> (FINE_BITS - BITS)
+    }
+
+    /// At a point in mm, between −[`FINE`] and [`FINE`]: for where small changes in
+    /// the noise make large ones in height.
+    pub fn fine(&self, p: [i64; 3]) -> i64 {
+        let mut sum = 0i128;
         for &(scale, weight, seed) in &self.octaves {
-            sum += perlin(lattice(p, scale), seed) * weight;
+            sum += i128::from(perlin(fine_lattice(p, scale), seed)) * i128::from(weight);
         }
-        sum / self.total
+        (sum / i128::from(self.total)) as i64
     }
 
     /// Ridges: 1 − |noise|, squared and summed, between 0 and [`ONE`]. Sharp crests
@@ -135,8 +157,8 @@ impl Fbm {
     pub fn ridged(&self, p: [i64; 3]) -> i64 {
         let mut sum = 0;
         for &(scale, weight, seed) in &self.octaves {
-            let r = ONE - perlin(lattice(p, scale), seed).abs();
-            sum += ((r * r) >> BITS) * weight;
+            let r = i128::from(FINE - perlin(fine_lattice(p, scale), seed).abs());
+            sum += (((r * r) >> (2 * FINE_BITS - BITS)) as i64) * weight;
         }
         sum / self.total
     }
@@ -247,17 +269,21 @@ mod tests {
     fn perlin_is_bounded_and_continuous() {
         let mut last = perlin([0, 0, 0], 3);
         let mut most = 0;
+        let mut changes = 0;
         for i in 1..200_000i64 {
-            let p = [i * 37, i * 11 - 900_000, 5000 - i * 23];
+            let p = [i * 37, i * 11 - 900_000, 5000 - i * 23].map(|c| c << 16);
             let n = perlin(p, 3);
-            assert!(n.abs() <= ONE);
+            assert!(n.abs() <= FINE);
             most = most.max(n.abs());
             if i > 1 {
                 // Neighbouring points a fraction of a lattice cell apart.
-                assert!((n - last).abs() < ONE / 100, "{i}");
+                assert!((n - last).abs() < FINE / 100, "{i}");
             }
+            changes += i32::from(n != last);
             last = n;
         }
-        assert!(most > ONE / 2);
+        assert!(most > FINE / 2);
+        // Even steps of a 65536th of a cell change it.
+        assert!(changes > 199_000, "{changes}");
     }
 }

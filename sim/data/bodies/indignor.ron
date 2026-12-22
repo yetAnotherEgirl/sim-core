@@ -15,6 +15,8 @@
                     (-15, 90), (-5, 190), (5, 190), (15, 90), (28, 160), (40, 80), (50, 150),
                     (65, 60), (75, 30), (90, 20)])),
         ],
-        spots: [(biome: "great storm", at: (927, -375, 0), radius_m: 1200000)],
+        // Where the great storm is drawn (atmospheres.ron gives its latitude -22, longitude -150
+        // and size 11 degrees); the drawing reads its place from here, so they agree.
+        spots: [(biome: "great storm", at: (-803, -375, -464), radius_m: 700000)],
     )),
 )

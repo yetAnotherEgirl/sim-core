@@ -19,6 +19,7 @@ pub enum Rules {
     Indignor,
     Fax,
     Gelum,
+    Ianua,
 }
 
 /// Names and colours of the biomes of a world, in order of [`BiomeId`].
@@ -74,12 +75,13 @@ pub(super) fn biomes(rules: Rules) -> &'static [(&'static str, [u8; 3])] {
             ("vent fields", [150, 80, 60]),
             ("frozen base", [90, 160, 120]),
         ],
+        Rules::Ianua => &[("aperture", [18, 12, 28])],
     }
 }
 
 /// Whether anything can stand on it.
 pub(super) fn has_ground(rules: Rules) -> bool {
-    !matches!(rules, Rules::Star | Rules::Indignor)
+    !matches!(rules, Rules::Star | Rules::Indignor | Rules::Ianua)
 }
 
 /// A value of a map, from 0 to 255, or `default` without the map.
@@ -107,7 +109,7 @@ pub(super) fn place(
         return (BiomeId(0), None);
     };
     let (biome, liquid) = match rules {
-        Rules::Star => (0, None),
+        Rules::Star | Rules::Ianua => (0, None),
         Rules::Solum => {
             let level = terrain.sea.map_or(i64::MIN, |(_, level)| level.0);
             if h < level {
@@ -142,9 +144,20 @@ pub(super) fn place(
         Rules::Bifron => {
             // Humid air (from the hot side) keeps the edge of the day a little cooler.
             let warmth = map(terrain, first, dir, 128) - (map(terrain, second, dir, 128) - 128) / 4;
-            if warmth > 238 || found.basin > ONE / 2 {
-                let lava = terrain.lava.filter(|level| h < level.0);
-                (0, lava.map(|level| (Liquid::Lava, level)))
+            // The lava's surface is level at the sun point and sinks away from it (by
+            // warmth, and out of the basin), so that it ends at a shore wherever the
+            // ground rises through it, never at a wall where the biome changes.
+            let sink_warmth = (238 - warmth).max(0) * 300_000;
+            // Out of the basin it sinks below any crater, which would else hold lava on
+            // the cold side.
+            let sink_basin = (ONE / 2 - found.basin).max(0) * 80_000_000 / ONE;
+            let lava = terrain
+                .lava
+                .map(|level| Mm(level.0 - sink_warmth.min(sink_basin)))
+                .filter(|level| h < level.0)
+                .map(|level| (Liquid::Lava, level));
+            if warmth > 238 || found.basin > ONE / 2 || lava.is_some() {
+                (0, lava)
             } else if warmth > 165 {
                 (1, None)
             } else if warmth > 95 {
@@ -215,6 +228,6 @@ pub(super) fn map_names(rules: Rules) -> [Option<&'static str>; 2] {
         Rules::Indignor => [Some("storm_bands"), None],
         Rules::Fax => [Some("heat_flow"), Some("radiation")],
         Rules::Gelum => [Some("ice_thickness"), Some("vents")],
-        Rules::Star | Rules::Pulvaris | Rules::Aestus => [None, None],
+        Rules::Star | Rules::Pulvaris | Rules::Aestus | Rules::Ianua => [None, None],
     }
 }

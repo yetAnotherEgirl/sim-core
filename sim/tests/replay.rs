@@ -68,10 +68,10 @@ fn docking() {
     let mut world = check(
         world,
         &[
-            (1_000, 0x654f_c984_1a98_6b76),
-            (20_000, 0x8cf6_ed9c_4a3c_a2f9),
+            (1_000, 0x25e7_4db2_181e_c24d),
+            (20_000, 0x805f_c66a_e663_aa00),
             // Just after the first docking.
-            (210_000, 0x96b0_27d4_6c0a_d20c),
+            (210_000, 0x1c5a_1bdb_7eda_5bdf),
         ],
     );
     let outcomes = world.take_outcomes();

@@ -7,7 +7,9 @@
 //! canyon floor…), for the biome rules.
 
 use super::maps::Map;
-use super::noise::{Fbm, ONE, hash, scale_for, sin_mdeg, smoothstep, sub_seed, unit};
+use super::noise::{
+    BITS, FINE_BITS, Fbm, ONE, hash, scale_for, sin_mdeg, smoothstep, sub_seed, unit,
+};
 use crate::maths_types::fx::Mm;
 use serde::{Deserialize, Serialize};
 
@@ -186,7 +188,9 @@ impl BuiltMask {
         match self {
             Self::Everywhere => ONE,
             Self::Noise { noise, threshold } => {
-                smoothstep(threshold - ONE / 10, threshold + ONE / 10, noise.at(p))
+                let fine = |n: i64| n << (FINE_BITS - BITS);
+                let (lo, hi) = (fine(threshold - ONE / 10), fine(threshold + ONE / 10));
+                smoothstep(lo, hi, noise.fine(p))
             }
             Self::Map { map, from, to } => smoothstep(*from, *to, maps[*map].1.at(p)),
         }
@@ -366,7 +370,10 @@ impl Relief {
                     noise,
                     height,
                     offset,
-                } => h += offset + noise.at(p) * height / ONE,
+                } => {
+                    h += offset
+                        + ((i128::from(noise.fine(p)) * i128::from(*height)) >> FINE_BITS) as i64
+                }
                 Built::Mountains {
                     noise,
                     height,
@@ -387,8 +394,12 @@ impl Relief {
                 } => {
                     let mask = mask.at(p, maps);
                     if mask > 0 {
-                        let near = noise.at(p).abs();
-                        let cut = (ONE - smoothstep(width / 2, *width, near)) * mask / ONE;
+                        // Finely: the walls are steep, so a small step in the noise is
+                        // a large one in height.
+                        let near = noise.fine(p).abs();
+                        let fine = |w: i64| w << (FINE_BITS - BITS);
+                        let cut = ONE - smoothstep(fine(width / 2), fine(*width), near);
+                        let cut = cut * mask / ONE;
                         found.canyon = found.canyon.max(cut);
                         h -= cut * depth / ONE;
                     }
@@ -468,31 +479,43 @@ fn pick(h: u64, shift: u32, n: i64) -> i64 {
     (((h >> shift) & 0xFFFF) as i64 * n) >> 16
 }
 
-/// The cells whose features may reach a point: the 2 nearest along each axis, as the
-/// features reach less than 3/4 of a cell from the middle of their own (bringing a
-/// middle onto the sphere moves it little, as cells are small next to the radius).
-pub(super) fn near_cells(q: [i64; 3]) -> impl Iterator<Item = [i64; 3]> {
-    let lows = q.map(|c| (c >> 16) - i64::from((c & (ONE - 1)) < ONE / 2));
-    (0..8).map(move |i| {
-        [
-            lows[0] + (i & 1),
-            lows[1] + (i >> 1 & 1),
-            lows[2] + (i >> 2 & 1),
-        ]
-    })
+/// How far a feature's middle may be above or below the sphere and still count fully,
+/// and where it stops counting, in lattice units. Features are put in 3D cells, so
+/// their middles are off the sphere: fading them out by that distance, rather than by
+/// which cells are looked at, is what keeps the ground from jumping.
+const BAND_FULL: i64 = ONE * 4 / 5;
+const BAND: i64 = ONE;
+
+/// The cells whose features may reach `q` (whose unit vector is `up`, in [`ONE`]s), for
+/// features reaching at most `reach` across the sphere (in lattice units): every cell
+/// whose middle half comes within that of `q` across the sphere and within [`BAND`] of it
+/// up or down.
+pub(super) fn near_cells(q: [i64; 3], up: [i64; 3], reach: i64) -> impl Iterator<Item = [i64; 3]> {
+    // Along axis i, a middle can be at most this far from q: the part of the reach across
+    // the sphere that lies along the axis, plus the part of the band.
+    let range = [0, 1, 2].map(|i| {
+        let u = up[i].abs().min(ONE);
+        let across = ((ONE * ONE - u * u) as u64).isqrt() as i64;
+        let r = (reach * across + BAND * u) / ONE + 1;
+        // Middles are in the middle half of their cell, from c + 1/4 to c + 3/4.
+        let low = ((q[i] - r - ONE * 3 / 4) >> 16) + 1;
+        let high = (q[i] + r - ONE / 4 - 1) >> 16;
+        (low, high)
+    });
+    let [(x0, x1), (y0, y1), (z0, z1)] = range;
+    (x0..=x1).flat_map(move |x| (y0..=y1).flat_map(move |y| (z0..=z1).map(move |z| [x, y, z])))
 }
 
-/// A feature in a cell, if it has one: its middle (in lattice coordinates, within the
-/// middle half of the cell), its radius (between `least` and `most` of the cell) and
-/// the distance to a point, both in lattice units.
 /// A feature in a cell, if it has one and it reaches `q`: its middle (in lattice
 /// coordinates, within the middle half of the cell), its radius (between `least` and
-/// `most` of the cell) and its distance from `q` across the sphere that `q` is on (`up`
-/// is the unit vector of `q`, in [`ONE`]s), both in lattice units. It reaches as far as
+/// `most` of the cell), its distance from `q` across the sphere that `q` is on (`up`
+/// is the unit vector of `q`, in [`ONE`]s), both in lattice units, and its weight (to
+/// [`ONE`]), less the further its middle is off the sphere. It reaches as far as
 /// `reach` (in [`ONE`]s) times its radius.
 ///
 /// Measuring across the sphere cuts every feature through its middle, wherever in
-/// its cell that is: only its direction is random.
+/// its cell that is: only its direction is random. Features must be scaled by their
+/// weight, so that they fade in and out smoothly as the sphere passes their middle.
 pub(super) fn feature(
     q: [i64; 3],
     up: [i64; 3],
@@ -500,7 +523,7 @@ pub(super) fn feature(
     seed: u64,
     coverage: u64,
     (least, most, reach): (i64, i64, i64),
-) -> Option<([i64; 3], i64, i64)> {
+) -> Option<([i64; 3], i64, i64, i64)> {
     let h = hash(cell[0], cell[1], cell[2], seed);
     if h % 1000 >= coverage {
         return None;
@@ -510,12 +533,27 @@ pub(super) fn feature(
     let radius = least + pick(h.rotate_left(20), 0, most - least);
     let v = [0, 1, 2].map(|i| q[i] - middle[i]);
     let along = (0..3).map(|i| v[i] * up[i]).sum::<i64>() >> 16;
+    if along.abs() >= BAND {
+        return None;
+    }
     let squares = (0..3).map(|i| v[i] * v[i]).sum::<i64>() - along * along;
     let far = (radius * reach) >> 16;
     if squares >= far * far {
         return None;
     }
-    Some((middle, radius, (squares.max(0) as u64).isqrt() as i64))
+    let weight = ONE - smoothstep(BAND_FULL, BAND, along.abs());
+    Some((
+        middle,
+        radius,
+        (squares.max(0) as u64).isqrt() as i64,
+        weight,
+    ))
+}
+
+/// The furthest across the sphere that features with these `(least, most, reach)` go,
+/// in lattice units.
+pub(super) fn reach_of((_, most, reach): (i64, i64, i64)) -> i64 {
+    (most * reach) >> 16
 }
 
 /// The unit vector of a point, in [`ONE`]s.
@@ -536,14 +574,14 @@ fn craters(
     // Where craters overlap, the deepest bowl and the highest rim count: the most any
     // one crater can do.
     let (mut lowest, mut highest) = (0, 0);
-    for c in near_cells(q) {
-        let range = (ONE * 3 / 20, ONE * 7 / 20, ONE * 8 / 5);
-        let Some((_, r, d)) = feature(q, up, c, seed, coverage, range) else {
+    let range = (ONE * 3 / 20, ONE * 7 / 20, ONE * 8 / 5);
+    for c in near_cells(q, up, reach_of(range)) {
+        let Some((_, r, d, w)) = feature(q, up, c, seed, coverage, range) else {
             continue;
         };
         // Distance over radius, and the crater's depth in mm.
         let x = d * ONE / r.max(1);
-        let deep = 2 * r * cell / ONE * depth / ONE;
+        let deep = 2 * r * cell / ONE * depth / ONE * w / ONE;
         let rim = deep / 4;
         if x < ONE {
             *bowl = true;
@@ -577,9 +615,9 @@ impl Cone {
     ) -> i64 {
         let q = super::noise::lattice(p, self.scale);
         let mut h = 0;
-        for c in near_cells(q) {
-            let range = (ONE / 4, ONE * 9 / 20, ONE);
-            let Some((middle, r, d)) = feature(q, up, c, self.seed, self.coverage, range) else {
+        let range = (ONE / 4, ONE * 9 / 20, ONE);
+        for c in near_cells(q, up, reach_of(range)) {
+            let Some((middle, r, d, w)) = feature(q, up, c, self.seed, self.coverage, range) else {
                 continue;
             };
             let x = d * ONE / r.max(1);
@@ -591,14 +629,14 @@ impl Cone {
                 let at = middle.map(|m| (m * self.size) >> 16);
                 map.at(at) * ONE / (255 * 256)
             });
-            let top = self.height * (ONE * 3 / 10 + warmth * 7 / 10) / ONE;
+            let top = self.height * (ONE * 3 / 10 + warmth * 7 / 10) / ONE * w / ONE;
             let t = ((ONE - x) * ONE / (ONE - self.caldera)).min(ONE);
             let flank = top * (t * t / ONE) / ONE;
             let sink = top * 3 / 10;
             let into = smoothstep(self.caldera * 7 / 10, self.caldera, x);
             // The tallest of overlapping cones.
             h = h.max(flank - sink * (ONE - into) / ONE);
-            if x < self.caldera {
+            if x < self.caldera && w > ONE / 2 {
                 let lava = (warmth > ONE / 2).then(|| Mm(base + top - sink * 6 / 10));
                 found.caldera = Some(lava);
             }

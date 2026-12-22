@@ -13,8 +13,9 @@
         relief: [
             // Continents and ocean basins, down to rolling ground.
             Hills(wavelength_m: 400000, octaves: 10, height_m: 1500, offset_m: 100),
-            Mountains(wavelength_m: 80000, octaves: 6, height_m: 3500,
-                mask: Noise(wavelength_m: 500000, coverage_permille: 250)),
+            // Ranges in several places on each continent.
+            Mountains(wavelength_m: 60000, octaves: 6, height_m: 4500,
+                mask: Noise(wavelength_m: 300000, coverage_permille: 300)),
             // Flat lowlands for plains.
             Flatten(below_m: 300, permille: 300),
         ],

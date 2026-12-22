@@ -26,6 +26,11 @@ fn walk_speed() -> Real {
 fn walk_push() -> Real {
     Real::from_ratio(10_000, 3600)
 }
+/// How hard a walking robot holds itself to the floor: 8 m/s², in mm per tick². Without
+/// it, walking at full speed in low gravity threw it off every crest and bump.
+fn grip() -> Real {
+    Real::from_ratio(8_000, 3600)
+}
 /// Ticks for a robot to reach the speed it wants.
 const WALK_TICKS: i64 = 6;
 /// What it jumps up with: 3 m/s, in mm per tick.
@@ -383,6 +388,8 @@ impl WorldState {
                     };
                 if thing.walk.jump && thing.grounded {
                     thing.rigid.set_velocity(vel + up * jump_speed());
+                } else if thing.grounded && !idle {
+                    push = push - up * grip();
                 }
                 thing.walk.jump = false;
             }

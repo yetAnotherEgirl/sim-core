@@ -1,0 +1,11 @@
+(
+    id: 9,
+    // Aperture radius of the wormhole (15 km; gravitational lensing extends several radii out).
+    radius_km: 15,
+    pull: SurfaceGravity(2500),
+    // Positioned along the galactic plane crossing (~31 deg) so the galactic band arches
+    // directly behind it when viewed from the inner system.
+    orbit: Some((around: "fornax", radius_km: 14500000, start_degrees: 31)),
+    soi_km: Some(5000),
+    terrain: Some((rules: Ianua)),
+)

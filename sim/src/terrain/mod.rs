@@ -427,6 +427,17 @@ impl Terrain {
         }
     }
 
+    /// The biomes put at places by hand: the biome's name, the direction of its middle
+    /// (any length) and its radius in mm. For drawing that must agree with the biome.
+    pub fn spots(&self) -> Vec<(&str, [i64; 3], i64)> {
+        let biomes = self.biomes();
+        self.inner
+            .spots
+            .iter()
+            .map(|&(at, radius, biome)| (biomes[usize::from(biome.0)].name.as_str(), at, radius))
+            .collect()
+    }
+
     /// Only the height of [`sample`](Self::sample), which is cheaper.
     pub fn height(&self, dir: [i64; 3]) -> Mm {
         let up = unit(dir);
@@ -514,9 +525,10 @@ impl Deposits {
         }
         let q = noise::lattice(p, self.scale);
         let up = relief::up_of(up);
-        for cell in relief::near_cells(q) {
-            let range = (ONE / 5, ONE * 7 / 20, ONE);
-            if relief::feature(q, up, cell, self.seed, self.coverage, range).is_some() {
+        let range = (ONE / 5, ONE * 7 / 20, ONE);
+        for cell in relief::near_cells(q, up, relief::reach_of(range)) {
+            let found = relief::feature(q, up, cell, self.seed, self.coverage, range);
+            if found.is_some_and(|(.., w)| w > ONE / 2) {
                 let mut pick = hash(cell[0], cell[1], cell[2], self.seed ^ 0xD3) % self.total;
                 for &(ore, weight) in &self.ores {
                     if pick < weight {

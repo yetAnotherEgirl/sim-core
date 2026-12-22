@@ -505,6 +505,16 @@ mod tests {
             assert_close(name, period as i64, minutes, 2);
             assert_close(name, body.soi.unwrap().0 / 1_000_000, soi, 2);
         }
+        // Built-in data also includes Ianua on its planned outer orbit beyond Indignor.
+        let built = GameData::built_in();
+        let ianua_id = built.bodies().find("ianua").expect("ianua body");
+        let ianua = built.bodies().get(ianua_id).unwrap();
+        let (around, orbit) = ianua.orbit.expect("ianua orbits fornax");
+        assert_eq!(around, BodyId(0));
+        let hours = orbit.period() / TICKS_PER_SECOND / 3600;
+        assert_close("ianua period (h)", hours as i64, 2600, 3);
+        assert_eq!(ianua.soi.unwrap().0 / 1_000_000, 5000);
+        assert!(!built.terrain(ianua_id).unwrap().has_ground());
     }
 
     /// The slow routes in the same file.
